@@ -12,11 +12,35 @@ Auth hot path: Simulator → Kafka → Worker → Core (gRPC) → Datomic.
 
 ```bash
 make test
-make compose-up
-make run-core
-make run-worker
-make run-sim
 ```
+
+## E2E smoke (Plan 01)
+
+Architecture: `.superpowers/docs/specs/2026-08-09-issuer-ledger-design.md`
+
+Four terminals (or background jobs):
+
+```bash
+make compose-up    # Kafka on localhost:9092
+make run-core      # Core HTTP JSON on :50051
+make run-worker    # consumes ledger.auth.requested → Core ApplyAuth
+make run-sim       # seeds account/card, publishes 10 auths (amount 100)
+```
+
+Expected: worker logs 10 `ApplyAuth ok … outcome=authorized` (or `declined` once held exceeds limit); held ≈ Σ authorized open amounts.
+
+Simulator env (optional):
+
+| Variable | Default |
+|----------|---------|
+| `KAFKA_BOOTSTRAP` | `localhost:9092` |
+| `CORE_URL` | `http://localhost:50051` |
+| `ACCOUNT_ID` | `a1` |
+| `CARD_ID` | `card-1` |
+| `COUNT` | `10` |
+| `AMOUNT` | `100` |
+| `RATE_PER_SEC` | (burst) |
+| `SKIP_SEED` | `false` |
 
 ## Core server (HTTP JSON fallback)
 
