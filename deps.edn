@@ -8,7 +8,9 @@
         io.grpc/grpc-stub {:mvn/version "1.68.1"}
         javax.annotation/javax.annotation-api {:mvn/version "1.3.2"}
         metosin/malli {:mvn/version "0.16.4"}
-        camel-snake-kebab/camel-snake-kebab {:mvn/version "0.4.3"}}
+        camel-snake-kebab/camel-snake-kebab {:mvn/version "0.4.3"}
+        http-kit/http-kit {:mvn/version "2.8.0"}
+        org.clojure/data.json {:mvn/version "2.5.1"}}
  :aliases
  {:test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
