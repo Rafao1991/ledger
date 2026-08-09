@@ -17,7 +17,7 @@
    :card-projection-patch {:held-delta 0}})
 
 (defn decide-auth
-  [{:keys [event-id auth-id amount account card prior-event-result] :as ctx}]
+  [{:keys [event-id auth-id amount account-id account card prior-event-result] :as _ctx}]
   (if prior-event-result
     prior-event-result
     (let [auth-id (or (not-empty auth-id) event-id)
@@ -28,8 +28,9 @@
       (cond
         (nil? account) (decline auth-id :account-not-found)
         (nil? card) (decline auth-id :card-not-found)
+        (not= (:account-id card) account-id) (decline auth-id :card-not-found)
         (not (money/valid-amount? amount)) (decline auth-id :invalid-amount)
-        (= :blocked account-status) (decline auth-id :account-blocked)
+        (not= :active account-status) (decline auth-id :account-blocked)
         (not= :active card-status) (decline auth-id :card-inactive)
         (< (proj/available limit facts) amount)
         (decline auth-id :insufficient-limit)

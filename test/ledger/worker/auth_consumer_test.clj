@@ -1,6 +1,7 @@
 (ns ledger.worker.auth-consumer-test
   (:require [clojure.test :refer [deftest is testing]]
-            [ledger.worker.auth-consumer :as c]))
+            [ledger.worker.auth-consumer :as c])
+  (:import (org.apache.kafka.clients.consumer ConsumerRecord)))
 
 (deftest parse-auth-message
   (is (= {:event-id "e1" :account-id "a1" :card-id "card-1"
@@ -26,3 +27,19 @@
   (is (c/apply-auth-response? 200 {:outcome "declined" :auth_id "e1" :reason "limit"}))
   (is (not (c/apply-auth-response? 500 {:error "boom"})))
   (is (not (c/apply-auth-response? 200 {:outcome "unknown"}))))
+
+(deftest process-batch-stops-at-first-failure
+  (let [committed (atom [])
+        records [:r1 :r2 :r3]
+        process-fn (fn [r]
+                     (case r
+                       :r1 true
+                       :r2 false
+                       :r3 true))
+        commit-fn #(swap! committed conj %)]
+    (c/process-batch! process-fn commit-fn records)
+    (is (= [:r1] @committed))))
+
+(deftest process-record-declines-on-poison-parse
+  (let [record (ConsumerRecord. "ledger.auth.requested" 0 42 "key" "not-json{{{")]
+    (is (false? (c/process-record! "http://localhost:9999" record)))))

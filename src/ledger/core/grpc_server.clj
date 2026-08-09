@@ -72,7 +72,7 @@
   [{:keys [outcome auth-id reason]}]
   (cond-> {:outcome (name outcome)
            :auth_id auth-id}
-    reason (assoc :reason (name reason))))
+    reason (assoc :reason (csk/->snake_case_string reason))))
 
 (defn make-handler
   [service]

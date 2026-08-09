@@ -63,25 +63,38 @@
 
 (defn process-record!
   [core-url record]
-  (let [domain (parse-message (.value record))
-        {:keys [status body error]} (post-apply-auth! core-url domain)]
-    (cond
-      error
-      (do (println (str "ApplyAuth connection error event=" (:event-id domain) ": " (.getMessage error)))
-          false)
+  (try
+    (let [domain (parse-message (.value record))
+          {:keys [status body error]} (post-apply-auth! core-url domain)]
+      (cond
+        error
+        (do (println (str "ApplyAuth connection error event=" (:event-id domain) ": " (.getMessage error)))
+            false)
 
-      (apply-auth-response? status body)
-      (do (println (str "ApplyAuth ok event=" (:event-id domain) " outcome=" (:outcome body)))
-          true)
+        (apply-auth-response? status body)
+        (do (println (str "ApplyAuth ok event=" (:event-id domain) " outcome=" (:outcome body)))
+            true)
 
-      (and status (>= status 500))
-      (do (println (str "ApplyAuth server error event=" (:event-id domain) " status=" status))
-          false)
+        (and status (>= status 500))
+        (do (println (str "ApplyAuth server error event=" (:event-id domain) " status=" status))
+            false)
 
-      :else
-      (do (println (str "ApplyAuth unexpected response event=" (:event-id domain)
-                        " status=" status " body=" body))
-          false))))
+        :else
+        (do (println (str "ApplyAuth unexpected response event=" (:event-id domain)
+                          " status=" status " body=" body))
+            false)))
+    (catch Exception e
+      (println (str "ApplyAuth parse error offset=" (.offset record) ": " (.getMessage e)))
+      false)))
+
+(defn process-batch!
+  "Process records in order; commit each success; stop at first failure."
+  [process-fn commit-fn records]
+  (loop [rs (seq records)]
+    (when-let [r (first rs)]
+      (when (process-fn r)
+        (commit-fn r)
+        (recur (rest rs))))))
 
 (defn commit-record!
   [^KafkaConsumer consumer record]
@@ -109,7 +122,7 @@
                   " (bootstrap " kafka-bootstrap ")"))
     (loop []
       (let [records (.poll consumer poll-ms)]
-        (doseq [record (.records records topic)]
-          (when (process-record! core-url record)
-            (commit-record! consumer record)))
+        (process-batch! #(process-record! core-url %)
+                        #(commit-record! consumer %)
+                        (.records records topic))
         (recur)))))

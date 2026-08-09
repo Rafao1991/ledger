@@ -13,7 +13,7 @@
     :currency "BRL"
     :merchant {:name "Cafe"}
     :account {:status :active}
-    :card {:status :active :credit-limit 5000 :facts []}
+    :card {:status :active :credit-limit 5000 :facts [] :account-id "acc-1"}
     :prior-event-result nil}
    overrides))
 
@@ -25,13 +25,13 @@
 (deftest declines-insufficient-limit
   (let [r (auth/decide-auth
            (base-ctx {:amount 6000
-                      :card {:status :active :credit-limit 5000 :facts []}}))]
+                      :card {:status :active :credit-limit 5000 :facts [] :account-id "acc-1"}}))]
     (is (= :declined (:outcome r)))
     (is (= :insufficient-limit (:reason r)))))
 
 (deftest declines-inactive-card
   (let [r (auth/decide-auth
-           (base-ctx {:card {:status :inactive :credit-limit 5000 :facts []}}))]
+           (base-ctx {:card {:status :inactive :credit-limit 5000 :facts [] :account-id "acc-1"}}))]
     (is (= :declined (:outcome r)))
     (is (= :card-inactive (:reason r)))))
 
@@ -40,6 +40,20 @@
            (base-ctx {:account {:status :blocked}}))]
     (is (= :declined (:outcome r)))
     (is (= :account-blocked (:reason r)))))
+
+(deftest declines-closed-account
+  (let [r (auth/decide-auth
+           (base-ctx {:account {:status :closed}}))]
+    (is (= :declined (:outcome r)))
+    (is (= :account-blocked (:reason r)))))
+
+(deftest declines-card-not-owned-by-account
+  (let [r (auth/decide-auth
+           (base-ctx {:account-id "acc-1"
+                      :card {:status :active :credit-limit 5000 :facts []
+                             :account-id "other-acc"}}))]
+    (is (= :declined (:outcome r)))
+    (is (= :card-not-found (:reason r)))))
 
 (deftest declines-invalid-amount
   (is (= :invalid-amount

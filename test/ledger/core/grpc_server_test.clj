@@ -76,3 +76,22 @@
                                         :body 42})]
     (is (= 400 status))
     (is (= {:error "invalid request body"} (json/read-str body :key-fn keyword)))))
+
+(deftest decline-reason-uses-snake-case
+  (let [service (svc/create-service (mem/create-store))
+        _ (post-json service "/v1/seed"
+                     {:customer_id "c1"
+                      :account_id "a1"
+                      :billing_day 5
+                      :cards [{:card_id "card-1"
+                               :credit_limit 100
+                               :last4 "9999"
+                               :token "t"}]})
+        [_ res] (post-json service "/v1/apply-auth"
+                           {:event_id "e-limit"
+                            :account_id "a1"
+                            :card_id "card-1"
+                            :amount 500
+                            :currency "BRL"})]
+    (is (= "declined" (:outcome res)))
+    (is (= "insufficient_limit" (:reason res)))))
