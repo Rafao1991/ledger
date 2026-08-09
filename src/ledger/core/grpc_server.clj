@@ -5,17 +5,38 @@
             [ledger.core.service :as svc]
             [org.httpkit.server :as http]))
 
+(defn- unsupported-body!
+  [body]
+  (throw (ex-info "unsupported request body type"
+                  {:type :invalid-body
+                   :body-type (str (type body))})))
+
 (defn- request-body
   [body]
   (cond
+    (nil? body) nil
     (string? body) body
-    (instance? java.io.InputStream body) (slurp body)
-    :else (str body)))
+    (bytes? body) (String. ^bytes body "UTF-8")
+    (instance? java.nio.ByteBuffer body)
+    (let [bb (.duplicate ^java.nio.ByteBuffer body)
+          bytes (byte-array (.remaining bb))]
+      (.get bb bytes)
+      (String. bytes "UTF-8"))
+    (instance? java.io.InputStream body)
+    (slurp body :encoding "UTF-8")
+    :else (unsupported-body! body)))
 
 (defn- parse-body
   [body]
-  (when-let [raw (not-empty (request-body body))]
-    (json/read-str raw :key-fn (comp keyword csk/->kebab-case))))
+  (try
+    (when-let [raw (not-empty (request-body body))]
+      (json/read-str raw :key-fn (comp keyword csk/->kebab-case)))
+    (catch clojure.lang.ExceptionInfo e
+      (throw e))
+    (catch Exception e
+      (throw (ex-info "invalid request body"
+                      {:type :invalid-body}
+                      e)))))
 
 (defn- json-response
   [status body]
@@ -23,12 +44,19 @@
    :headers {"Content-Type" "application/json"}
    :body (json/write-str body)})
 
+(defn- card->domain
+  [{:keys [card-id credit-limit last4 last-4 token]}]
+  {:card-id card-id
+   :credit-limit credit-limit
+   :last4 (or last4 last-4)
+   :token token})
+
 (defn- seed-request->domain
   [{:keys [customer-id account-id billing-day cards]}]
   {:customer-id customer-id
    :account-id account-id
    :billing-day billing-day
-   :cards (mapv #(select-keys % [:card-id :credit-limit :last4 :token]) cards)})
+   :cards (mapv card->domain cards)})
 
 (defn- apply-auth-request->domain
   [{:keys [event-id account-id card-id amount currency merchant-name auth-id]}]
@@ -62,6 +90,10 @@
           (json-response 200 (auth-result->response result)))
 
         (json-response 404 {:error "not found"}))
+      (catch clojure.lang.ExceptionInfo e
+        (if (= :invalid-body (:type (ex-data e)))
+          (json-response 400 {:error "invalid request body"})
+          (json-response 500 {:error (.getMessage e)})))
       (catch Exception e
         (json-response 500 {:error (.getMessage e)})))))
 

@@ -43,18 +43,36 @@
 (deftest http-kit-bytes-body
   (let [service (svc/create-service (mem/create-store))
         handler (grpc/make-handler service)
-        body (java.io.ByteArrayInputStream.
-              (.getBytes
-               (json/write-str {:customer_id "c1"
-                                :account_id "a1"
-                                :billing_day 5
-                                :cards [{:card_id "card-1"
-                                         :credit_limit 3000
-                                         :last4 "9999"
-                                         :token "t"}]})
-               "UTF-8"))
+        payload {:customer_id "c1"
+                 :account_id "a1"
+                 :billing_day 5
+                 :cards [{:card_id "card-1"
+                          :credit_limit 3000
+                          :last4 "9999"
+                          :token "t"}]}
+        assert-seed
+        (fn [body]
+          (let [{:keys [status body]} (handler {:request-method :post
+                                                :uri "/v1/seed"
+                                                :body body})]
+            (is (= 200 status))
+            (is (= {:ok true} (json/read-str body :key-fn keyword)))))]
+    (testing "ByteArrayInputStream"
+      (assert-seed (java.io.ByteArrayInputStream.
+                    (.getBytes (json/write-str payload) "UTF-8"))))
+    (testing "BytesInputStream"
+      (let [bytes (.getBytes (json/write-str payload) "UTF-8")]
+        (assert-seed (org.httpkit.BytesInputStream. bytes (alength bytes)))))
+    (testing "byte array"
+      (assert-seed (.getBytes (json/write-str payload) "UTF-8")))
+    (testing "ByteBuffer"
+      (assert-seed (java.nio.ByteBuffer/wrap (.getBytes (json/write-str payload) "UTF-8"))))))
+
+(deftest invalid-body-returns-400
+  (let [service (svc/create-service (mem/create-store))
+        handler (grpc/make-handler service)
         {:keys [status body]} (handler {:request-method :post
                                         :uri "/v1/seed"
-                                        :body body})]
-    (is (= 200 status))
-    (is (= {:ok true} (json/read-str body :key-fn keyword)))))
+                                        :body 42})]
+    (is (= 400 status))
+    (is (= {:error "invalid request body"} (json/read-str body :key-fn keyword)))))

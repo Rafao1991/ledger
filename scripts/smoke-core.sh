@@ -33,6 +33,11 @@ R1=$(curl -sf -X POST "$BASE/v1/apply-auth" \
   }')
 echo "$R1"
 
+if [[ "$R1" != *"\"outcome\":\"authorized\""* ]]; then
+  echo "error: first ApplyAuth not authorized: $R1" >&2
+  exit 1
+fi
+
 echo "==> ApplyAuth (duplicate event_id)"
 R2=$(curl -sf -X POST "$BASE/v1/apply-auth" \
   -H 'Content-Type: application/json' \
