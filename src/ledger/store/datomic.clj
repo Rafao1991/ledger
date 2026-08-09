@@ -1,0 +1,144 @@
+(ns ledger.store.datomic
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [datomic.api :as d]
+            [ledger.store.protocol :as p]))
+
+(defn- schema-tx []
+  (-> "ledger/store/schema.edn" io/resource slurp edn/read-string))
+
+(defn- install-schema! [conn]
+  @(d/transact conn (schema-tx)))
+
+(defn- entity->account [{:account/keys [id customer-id billing-day status]}]
+  (when id
+    {:account-id id
+     :customer-id customer-id
+     :billing-day billing-day
+     :status status}))
+
+(defn- entity->card [{:card/keys [id credit-limit held open-balance status last4 token]
+                      card-account :card/account}]
+  (when id
+    {:card-id id
+     :account-id (:account/id card-account)
+     :credit-limit credit-limit
+     :held (or held 0)
+     :open-balance (or open-balance 0)
+     :status status
+     :last4 last4
+     :token token}))
+
+(defn- entity->fact [{:fact/keys [type auth-id event-id amount status reason]}]
+  (cond-> {:fact-type type
+           :auth-id auth-id}
+    event-id (assoc :event-id event-id)
+    amount (assoc :amount amount)
+    status (assoc :status status)
+    reason (assoc :reason reason)))
+
+(defn- fact->tx [fact-id account-id card-id {:keys [fact-type auth-id event-id amount status reason]}]
+  (cond-> {:fact/id fact-id
+           :fact/type fact-type
+           :fact/auth-id auth-id
+           :fact/account [:account/id account-id]
+           :fact/card [:card/id card-id]}
+    event-id (assoc :fact/event-id event-id)
+    amount (assoc :fact/amount amount)
+    status (assoc :fact/status status)
+    reason (assoc :fact/reason reason)))
+
+(defn- event->result [{:event/keys [payload]}]
+  (when payload
+    (edn/read-string payload)))
+
+(defn- make-store [conn]
+  (reify p/FactStore
+    (seed-customer! [_ {:keys [customer-id account-id billing-day cards]}]
+      (let [account-tid (d/tempid :db.part/user)]
+        @(d/transact conn
+                     (into [{:db/id account-tid
+                             :account/id account-id
+                             :account/customer-id customer-id
+                             :account/billing-day billing-day
+                             :account/status :active}]
+                           (map (fn [{:keys [card-id credit-limit last4 token]}]
+                                  {:card/id card-id
+                                   :card/account account-tid
+                                   :card/credit-limit credit-limit
+                                   :card/held 0
+                                   :card/open-balance 0
+                                   :card/status :active
+                                   :card/last4 last4
+                                   :card/token token})
+                                cards)))))
+
+    (get-account [_ account-id]
+      (entity->account
+       (d/pull (d/db conn) '[*] [:account/id account-id])))
+
+    (get-card [_ card-id]
+      (entity->card
+       (d/pull (d/db conn)
+               '[* {:card/account [:account/id]}]
+               [:card/id card-id])))
+
+    (card-facts [_ card-id]
+      (->> (d/q '[:find (pull ?f [*])
+                  :in $ ?card-id
+                  :where
+                  [?c :card/id ?card-id]
+                  [?f :fact/card ?c]]
+                (d/db conn)
+                card-id)
+           (map first)
+           (map entity->fact)
+           vec))
+
+    (lookup-event [_ event-id]
+      (event->result
+       (d/pull (d/db conn) '[*] [:event/id event-id])))
+
+    (append-auth-result! [_ {:keys [event-id account-id card-id result]}]
+      (if-let [prior (event->result
+                      (d/pull (d/db conn) '[*] [:event/id event-id]))]
+        prior
+        (let [held-delta (get-in result [:card-projection-patch :held-delta] 0)
+              current-held (or (:card/held
+                                (d/pull (d/db conn) '[:card/held] [:card/id card-id]))
+                               0)
+              new-held (+ current-held held-delta)
+              facts (:facts-to-append result)
+              fact-txs (map-indexed
+                        (fn [idx fact]
+                          (fact->tx (str event-id "-fact-" idx)
+                                    account-id
+                                    card-id
+                                    fact))
+                        facts)
+              event-tx (cond-> {:event/id event-id
+                                :event/outcome (:outcome result)
+                                :event/auth-id (:auth-id result)
+                                :event/payload (pr-str result)}
+                         (:reason result) (assoc :event/reason (:reason result)))
+              card-tx {:card/id card-id :card/held new-held}]
+          (try
+            @(d/transact conn (cons event-tx (cons card-tx fact-txs)))
+            result
+            (catch Exception e
+              (if-let [stored (event->result
+                               (d/pull (d/db conn) '[*] [:event/id event-id]))]
+                stored
+                (throw e)))))))))
+
+(defn connect-mem [uri]
+  (let [conn (d/connect uri)]
+    (install-schema! conn)
+    (make-store conn)))
+
+(defn connect! [{:keys [uri]}]
+  (when uri
+    (d/create-database uri))
+  (let [conn (d/connect uri)]
+    (install-schema! conn)
+    (make-store conn)))
