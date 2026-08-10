@@ -9,10 +9,11 @@
 (def ^:const topic-clear "ledger.clear.requested")
 (def ^:const topic-settle "ledger.settle.requested")
 (def ^:const topic-expire "ledger.auth.expire.requested")
+(def ^:const topic-statement-close "ledger.statement.close.requested")
 
 (def ^:const topic "ledger.auth.requested")
 
-(def ^:const topics [topic-auth topic-clear topic-settle topic-expire])
+(def ^:const topics [topic-auth topic-clear topic-settle topic-expire topic-statement-close])
 
 (def ^:const consumer-group "ledger-worker")
 
@@ -20,7 +21,8 @@
   {topic-auth "/v1/apply-auth"
    topic-clear "/v1/apply-clear"
    topic-settle "/v1/apply-settle"
-   topic-expire "/v1/apply-expire"})
+   topic-expire "/v1/apply-expire"
+   topic-statement-close "/v1/close-statement"})
 
 (defn parse-message
   "Kafka camelCase JSON → domain map for auth topic (kebab-case keys)."
@@ -66,11 +68,20 @@
      :card-id cardId
      :auth-id authId}))
 
+(defn parse-statement-close-message
+  [json-str]
+  (let [{:keys [eventId accountId statementId]}
+        (json/read-str json-str :key-fn keyword)]
+    (cond-> {:event-id eventId
+             :account-id accountId}
+      statementId (assoc :statement-id statementId))))
+
 (def topic->parser
   {topic-auth parse-message
    topic-clear parse-clear-message
    topic-settle parse-settle-message
-   topic-expire parse-expire-message})
+   topic-expire parse-expire-message
+   topic-statement-close parse-statement-close-message})
 
 (defn parse-message-by-topic
   [topic json-str]
@@ -114,12 +125,19 @@
    :card_id card-id
    :auth_id auth-id})
 
+(defn statement-close-domain->core-body
+  [{:keys [event-id account-id statement-id]}]
+  (cond-> {:event_id event-id
+           :account_id account-id}
+    statement-id (assoc :statement_id statement-id)))
+
 (defn domain->core-body-by-topic
   [topic domain]
   (if-let [body-fn (get {topic-auth domain->core-body
                          topic-clear clear-domain->core-body
                          topic-settle settle-domain->core-body
-                         topic-expire expire-domain->core-body}
+                         topic-expire expire-domain->core-body
+                         topic-statement-close statement-close-domain->core-body}
                         topic)]
     (body-fn domain)
     (throw (ex-info "unknown topic" {:topic topic}))))
@@ -131,10 +149,10 @@
        (#{"authorized" "declined"} (:outcome body))))
 
 (defn lifecycle-response?
-  "200 with cleared, settled, expired, or rejected business outcome."
+  "200 with cleared, settled, expired, closed, or rejected business outcome."
   [status body]
   (and (= 200 status)
-       (#{"cleared" "settled" "expired" "rejected"} (:outcome body))))
+       (#{"cleared" "settled" "expired" "closed" "rejected"} (:outcome body))))
 
 (defn success-response?
   [topic status body]

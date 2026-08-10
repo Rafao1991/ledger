@@ -25,11 +25,20 @@
          (c/parse-expire-message
           "{\"eventId\":\"e-x1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"a1\"}"))))
 
+(deftest parse-statement-close-message
+  (is (= {:event-id "e-st1" :account-id "a1"}
+         (c/parse-statement-close-message
+          "{\"eventId\":\"e-st1\",\"accountId\":\"a1\"}")))
+  (is (= {:event-id "e-st2" :account-id "a1" :statement-id "stmt-1"}
+         (c/parse-statement-close-message
+          "{\"eventId\":\"e-st2\",\"accountId\":\"a1\",\"statementId\":\"stmt-1\"}"))))
+
 (deftest topic-to-path-map
   (is (= "/v1/apply-auth" (get c/topic->path c/topic-auth)))
   (is (= "/v1/apply-clear" (get c/topic->path c/topic-clear)))
   (is (= "/v1/apply-settle" (get c/topic->path c/topic-settle)))
-  (is (= "/v1/apply-expire" (get c/topic->path c/topic-expire))))
+  (is (= "/v1/apply-expire" (get c/topic->path c/topic-expire)))
+  (is (= "/v1/close-statement" (get c/topic->path c/topic-statement-close))))
 
 (deftest domain-to-core-body
   (testing "snake_case for Core HTTP auth"
@@ -55,7 +64,13 @@
           {:event-id "e-s1" :account-id "a1" :card-id "card-1" :clear-id "e-c1"})))
   (is (= {:event_id "e-x1" :account_id "a1" :card_id "card-1" :auth_id "a1"}
          (c/expire-domain->core-body
-          {:event-id "e-x1" :account-id "a1" :card-id "card-1" :auth-id "a1"}))))
+          {:event-id "e-x1" :account-id "a1" :card-id "card-1" :auth-id "a1"})))
+  (is (= {:event_id "e-st1" :account_id "a1"}
+         (c/statement-close-domain->core-body
+          {:event-id "e-st1" :account-id "a1"})))
+  (is (= {:event_id "e-st2" :account_id "a1" :statement_id "stmt-1"}
+         (c/statement-close-domain->core-body
+          {:event-id "e-st2" :account-id "a1" :statement-id "stmt-1"}))))
 
 (deftest apply-auth-response-accepts-business-outcomes
   (is (c/apply-auth-response? 200 {:outcome "authorized" :auth_id "e1"}))
@@ -68,6 +83,7 @@
   (is (c/lifecycle-response? 200 {:outcome "settled" :settlement_id "e-s1"}))
   (is (c/lifecycle-response? 200 {:outcome "expired" :auth_id "a1"}))
   (is (c/lifecycle-response? 200 {:outcome "rejected" :reason "auth-not-open"}))
+  (is (c/lifecycle-response? 200 {:outcome "closed" :statement {:statement_id "stmt-1"}}))
   (is (not (c/lifecycle-response? 500 {:error "boom"})))
   (is (not (c/lifecycle-response? 200 {:outcome "authorized"}))))
 
