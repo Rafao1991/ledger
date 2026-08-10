@@ -5,7 +5,9 @@
             [ledger.gateway.auth :as auth]
             [ledger.gateway.core-client :as core]
             [ledger.gateway.handlers :as handlers]
-            [ledger.gateway.rate-limit :as rate-limit]))
+            [ledger.gateway.rate-limit :as rate-limit]
+            [ledger.telemetry :as tel]
+            [ledger.telemetry.atom-store :as atom-store]))
 
 (def test-secret "test-gateway-jwt-secret")
 
@@ -295,6 +297,30 @@
                                   :authorization (customer-auth "acc-1"))]
       (is (= 200 status))
       (is (= "d1" (:dispute_id body))))))
+
+(deftest gateway-request-emits-telemetry
+  (let [tel-store (atom-store/create)]
+    (try
+      (tel/set-current! tel-store)
+      (rate-limit/reset-buckets!)
+      (with-redefs [auth/jwt-secret (constantly test-secret)
+                    core/get-me (fn [customer-id]
+                                  {:status 200
+                                   :body {:customer_id customer-id
+                                          :account_id "acc-1"}})]
+        (let [handler (handlers/make-handler)
+              [status _] (get-json handler "/v1/me"
+                                   :authorization (customer-auth "acc-1"))
+              span (first (atom-store/spans tel-store))]
+          (is (= 200 status))
+          (is (= "ledger.gateway.request" (:name span)))
+          (is (= "/v1/me" (:http.route (:start-attrs span))))
+          (is (= "get" (:http.method (:start-attrs span))))
+          (is (pos? (count (atom-store/durations tel-store))))
+          (is (= 1 (get-in (atom-store/counters tel-store)
+                            ["ledger_gateway_requests_total" {:status "200"}])))))
+      (finally
+        (tel/reset-current!)))))
 
 (deftest rate-limit-returns-429
   (with-redefs [auth/jwt-secret (constantly test-secret)

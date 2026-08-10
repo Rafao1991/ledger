@@ -4,7 +4,8 @@
             [ledger.gateway.auth :as auth]
             [ledger.gateway.authz :as authz]
             [ledger.gateway.core-client :as core]
-            [ledger.gateway.rate-limit :as rate-limit]))
+            [ledger.gateway.rate-limit :as rate-limit]
+            [ledger.telemetry :as tel]))
 
 (defn- header
   [headers name]
@@ -172,18 +173,27 @@
 (defn make-handler
   []
   (fn [{:keys [request-method uri query-string headers body]}]
-    (try
-      (let [claims (auth/authenticate (header headers "authorization"))]
-        (rate-limit/check! (:customer-id claims))
-        (case request-method
-          :get (dispatch-get claims uri query-string)
-          :post (dispatch-post claims uri query-string headers body)
-          (error-response 404 "not found")))
-      (catch clojure.lang.ExceptionInfo e
-        (let [{:keys [status type]} (ex-data e)]
-          (case type
-            (:unauthorized :forbidden :rate-limited :bad-request)
-            (error-response status (.getMessage e))
-            (error-response 500 (.getMessage e)))))
-      (catch Exception e
-        (error-response 500 (.getMessage e))))))
+    (tel/with-span!
+      (tel/current)
+      "ledger.gateway.request"
+      {:http.route uri :http.method (name request-method)}
+      "ledger_gateway_request_duration_seconds"
+      (fn []
+        (let [resp (try
+                     (let [claims (auth/authenticate (header headers "authorization"))]
+                       (rate-limit/check! (:customer-id claims))
+                       (case request-method
+                         :get (dispatch-get claims uri query-string)
+                         :post (dispatch-post claims uri query-string headers body)
+                         (error-response 404 "not found")))
+                     (catch clojure.lang.ExceptionInfo e
+                       (let [{:keys [status type]} (ex-data e)]
+                         (case type
+                           (:unauthorized :forbidden :rate-limited :bad-request)
+                           (error-response status (.getMessage e))
+                           (error-response 500 (.getMessage e)))))
+                     (catch Exception e
+                       (error-response 500 (.getMessage e))))]
+          (tel/inc-counter! (tel/current) "ledger_gateway_requests_total"
+                            {:status (str (:status resp))})
+          resp)))))
