@@ -3,7 +3,8 @@
   (:import [io.opentelemetry.api GlobalOpenTelemetry]
            [io.opentelemetry.api.common Attributes AttributesBuilder]
            [io.opentelemetry.api.metrics LongCounter DoubleHistogram DoubleGauge]
-           [io.opentelemetry.api.trace Span StatusCode Tracer]))
+           [io.opentelemetry.api.trace Span StatusCode Tracer]
+           [io.opentelemetry.context Scope]))
 
 (defn- attr-key [k]
   (if (keyword? k) (name k) (str k)))
@@ -46,28 +47,34 @@
        (fn []
          (let [^Span span (-> (.spanBuilder (tracer) name)
                               (.setAllAttributes (attrs->otel attrs))
-                              (.startSpan))]
-           (.makeCurrent span)
-           span))))
+                              (.startSpan))
+               ^Scope scope (.makeCurrent span)]
+           {:span span :scope scope}))))
 
-    (end-span! [_ span attrs]
+    (end-span! [_ span-handle attrs]
       (safe-call
        (fn []
-         (when (instance? Span span)
-           (let [^Span s span]
+         (let [{:keys [span scope]} (if (map? span-handle)
+                                      span-handle
+                                      {:span span-handle})
+               ^Span s span]
+           (when (instance? Span s)
              (doseq [[k v] attrs]
                (.setAttribute s (attr-key k) (attr-value v)))
              (case (:status attrs)
                :ok (.setStatus s StatusCode/OK)
                :error (.setStatus s StatusCode/ERROR (or (:error attrs) "error"))
                nil)
-             (.end s))))))
+             (.end s))
+           (when scope
+             (.close ^Scope scope))))))
 
-    (add-event! [_ span event-name attrs]
+    (add-event! [_ span-handle event-name attrs]
       (safe-call
        (fn []
-         (when (instance? Span span)
-           (.addEvent ^Span span event-name (attrs->otel attrs))))))
+         (let [^Span span (if (map? span-handle) (:span span-handle) span-handle)]
+           (when (instance? Span span)
+             (.addEvent span event-name (attrs->otel attrs)))))))
 
     (inc-counter! [_ name attrs]
       (safe-call

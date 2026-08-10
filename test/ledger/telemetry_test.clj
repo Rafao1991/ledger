@@ -19,3 +19,9 @@
     (tel/set-gauge! store "ledger_consumer_lag" 1.5 {:topic "ledger.auth.requested"})
     (is (= 1 (get-in (atom-store/counters store) ["ledger_gateway_requests_total" {:status "200"}])))
     (is (= 1.5 (get-in (atom-store/gauges store) ["ledger_consumer_lag" {:topic "ledger.auth.requested"}])))))
+
+(deftest current-defaults-to-otel-not-atom-store
+  (tel/reset-current!)
+  (let [tel-impl (tel/current)]
+    (is (satisfies? tel/Telemetry tel-impl))
+    (is (not= (atom-store/create) tel-impl))))

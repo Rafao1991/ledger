@@ -26,13 +26,6 @@
                                (/ (double (- (System/nanoTime) t0)) 1e6)
                                attrs))))))
 
-(defn- otel-configured?
-  []
-  (boolean
-   (or (System/getenv "OTEL_TRACES_EXPORTER")
-       (System/getenv "OTEL_EXPORTER_OTLP_ENDPOINT")
-       (System/getenv "OTEL_METRICS_EXPORTER"))))
-
 (def ^:private telemetry-instance (volatile! nil))
 
 (defn set-current!
@@ -40,10 +33,14 @@
   [tel]
   (vreset! telemetry-instance tel))
 
+(defn reset-current!
+  "Clear process-wide override (tests)."
+  []
+  (vreset! telemetry-instance nil))
+
 (defn current
-  "Process-wide telemetry. Default = atom store in tests; OTel when OTEL env configured."
+  "Process-wide telemetry. Default = OTel (no-op when SDK unset); tests use set-current! for atom store."
   []
   (or @telemetry-instance
-      (if (otel-configured?)
-        (do (vreset! telemetry-instance ((requiring-resolve 'ledger.telemetry.otel/create))))
-        (do (vreset! telemetry-instance ((requiring-resolve 'ledger.telemetry.atom-store/create)))))))
+      (do (vreset! telemetry-instance ((requiring-resolve 'ledger.telemetry.otel/create)))
+          @telemetry-instance)))
