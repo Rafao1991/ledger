@@ -6,6 +6,18 @@
            (org.apache.kafka.common.serialization StringSerializer)))
 
 (def ^:const topic "ledger.auth.requested")
+(def ^:const topic-clear "ledger.clear.requested")
+(def ^:const topic-settle "ledger.settle.requested")
+(def ^:const topic-expire "ledger.auth.expire.requested")
+
+(def ^:private modes #{:auth-only :full :expire})
+
+(defn parse-mode
+  [mode-str]
+  (let [m (keyword (str/lower-case (or mode-str "full")))]
+    (when-not (contains? modes m)
+      (throw (ex-info "invalid MODE" {:mode mode-str :allowed modes})))
+    m))
 
 (defn auth-msg->json
   "Domain map (kebab-case) → Kafka camelCase JSON string."
@@ -23,6 +35,46 @@
   [producer topic msg]
   (.send producer (ProducerRecord. topic (:event-id msg) (auth-msg->json msg))))
 
+(defn clear-msg->json
+  [msg]
+  (json/write-str
+   (cond-> {"eventId" (:event-id msg)
+            "accountId" (:account-id msg)
+            "cardId" (:card-id msg)
+            "authId" (:auth-id msg)
+            "amount" (:amount msg)
+            "currency" (:currency msg)}
+     (:clear-id msg) (assoc "clearId" (:clear-id msg)))))
+
+(defn settle-msg->json
+  [msg]
+  (json/write-str
+   (cond-> {"eventId" (:event-id msg)
+            "accountId" (:account-id msg)
+            "cardId" (:card-id msg)
+            "clearId" (:clear-id msg)}
+     (:settlement-id msg) (assoc "settlementId" (:settlement-id msg)))))
+
+(defn expire-msg->json
+  [msg]
+  (json/write-str
+   {"eventId" (:event-id msg)
+    "accountId" (:account-id msg)
+    "cardId" (:card-id msg)
+    "authId" (:auth-id msg)}))
+
+(defn publish-clear!
+  [producer msg]
+  (.send producer (ProducerRecord. topic-clear (:event-id msg) (clear-msg->json msg))))
+
+(defn publish-settle!
+  [producer msg]
+  (.send producer (ProducerRecord. topic-settle (:event-id msg) (settle-msg->json msg))))
+
+(defn publish-expire!
+  [producer msg]
+  (.send producer (ProducerRecord. topic-expire (:event-id msg) (expire-msg->json msg))))
+
 (defn make-auth-msg
   [{:keys [event-id account-id card-id amount currency merchant-name auth-id]}]
   (cond-> {:event-id event-id
@@ -32,6 +84,80 @@
            :currency currency
            :merchant {:name merchant-name}}
     auth-id (assoc :auth-id auth-id)))
+
+(defn make-clear-msg
+  [{:keys [event-id account-id card-id auth-id amount currency clear-id]}]
+  (cond-> {:event-id event-id
+           :account-id account-id
+           :card-id card-id
+           :auth-id auth-id
+           :amount amount
+           :currency currency}
+    clear-id (assoc :clear-id clear-id)))
+
+(defn make-settle-msg
+  [{:keys [event-id account-id card-id clear-id settlement-id]}]
+  (cond-> {:event-id event-id
+           :account-id account-id
+           :card-id card-id
+           :clear-id clear-id}
+    settlement-id (assoc :settlement-id settlement-id)))
+
+(defn make-expire-msg
+  [{:keys [event-id account-id card-id auth-id]}]
+  {:event-id event-id
+   :account-id account-id
+   :card-id card-id
+   :auth-id auth-id})
+
+(defn lifecycle-actions
+  [mode]
+  (case mode
+    :auth-only []
+    :full [:clear :settle]
+    :expire [:expire]))
+
+(defn unique-event-id
+  [prefix n]
+  (str prefix "-" n "-" (UUID/randomUUID)))
+
+(defn publish-lifecycle!
+  [producer mode {:keys [clear-delay-ms account-id card-id amount currency auth-id n event-id-prefix]
+                  :or {event-id-prefix "sim"}}]
+  (when (seq (lifecycle-actions mode))
+    (when clear-delay-ms
+      (Thread/sleep clear-delay-ms))
+    (case mode
+      :full
+      (let [clear-event-id (unique-event-id (str event-id-prefix "-c") n)
+            settle-event-id (unique-event-id (str event-id-prefix "-s") n)
+            clear-msg (make-clear-msg {:event-id clear-event-id
+                                       :account-id account-id
+                                       :card-id card-id
+                                       :auth-id auth-id
+                                       :amount amount
+                                       :currency currency
+                                       :clear-id clear-event-id})
+            settle-msg (make-settle-msg {:event-id settle-event-id
+                                         :account-id account-id
+                                         :card-id card-id
+                                         :clear-id clear-event-id
+                                         :settlement-id settle-event-id})]
+        (publish-clear! producer clear-msg)
+        (println (str "Published clear event=" clear-event-id " authId=" auth-id " amount=" amount))
+        (publish-settle! producer settle-msg)
+        (println (str "Published settle event=" settle-event-id " clearId=" clear-event-id)))
+
+      :expire
+      (let [expire-event-id (unique-event-id (str event-id-prefix "-x") n)
+            expire-msg (make-expire-msg {:event-id expire-event-id
+                                         :account-id account-id
+                                         :card-id card-id
+                                         :auth-id auth-id})]
+        (publish-expire! producer expire-msg)
+        (println (str "Published expire event=" expire-event-id " authId=" auth-id)))
+
+      :auth-only nil)))
 
 (defn producer-props
   [bootstrap]
@@ -96,17 +222,14 @@
       (do (println (str "Seed ok account=" (:account-id opts) " card=" (:card-id opts)))
           true))))
 
-(defn unique-event-id
-  [prefix n]
-  (str prefix "-" n "-" (UUID/randomUUID)))
-
 (defn publish-batch!
-  [producer {:keys [count account-id card-id amount currency merchant-name rate-per-sec event-id-prefix]
-             :or {count 10
-                  amount 100
-                  currency "BRL"
-                  merchant-name "Simulator Shop"
-                  event-id-prefix "sim"}}]
+  [producer mode {:keys [count account-id card-id amount currency merchant-name rate-per-sec
+                         event-id-prefix clear-delay-ms]
+                  :or {count 10
+                       amount 100
+                       currency "BRL"
+                       merchant-name "Simulator Shop"
+                       event-id-prefix "sim"}}]
   (let [interval-ms (when (and rate-per-sec (pos? rate-per-sec))
                       (long (/ 1000 rate-per-sec)))]
     (doseq [n (range 1 (inc count))]
@@ -119,15 +242,29 @@
                                 :merchant-name merchant-name
                                 :auth-id event-id})]
         (publish-auth! producer topic msg)
-        (println (str "Published event=" event-id " amount=" amount))
+        (println (str "Published auth event=" event-id " amount=" amount))
+        (publish-lifecycle! producer mode
+                            {:clear-delay-ms clear-delay-ms
+                             :account-id account-id
+                             :card-id card-id
+                             :amount amount
+                             :currency currency
+                             :auth-id event-id
+                             :n n
+                             :event-id-prefix event-id-prefix})
         (when (and interval-ms (< n count))
           (Thread/sleep interval-ms))))
     (.flush producer)
-    (println (str "Published " count " auth(s) to " topic))))
+    (println (str "Published " count " auth(s) mode=" mode
+                  (when (not= mode :auth-only)
+                    (str " + lifecycle to "
+                         (case mode
+                           :full (str topic-clear ", " topic-settle)
+                           :expire topic-expire)))))))
 
 (defn run-publisher!
   [& {:keys [kafka-bootstrap core-url account-id card-id count amount currency
-             merchant-name rate-per-sec skip-seed credit-limit]
+             merchant-name rate-per-sec skip-seed credit-limit mode clear-delay-ms]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
            core-url (or (System/getenv "CORE_URL") "http://localhost:50051")
            account-id (or (System/getenv "ACCOUNT_ID") "a1")
@@ -138,7 +275,9 @@
            merchant-name (or (System/getenv "MERCHANT_NAME") "Simulator Shop")
            rate-per-sec (some-> (System/getenv "RATE_PER_SEC") parse-double)
            skip-seed (= "true" (System/getenv "SKIP_SEED"))
-           credit-limit (some-> (System/getenv "CREDIT_LIMIT") parse-long)}}]
+           credit-limit (some-> (System/getenv "CREDIT_LIMIT") parse-long)
+           mode (parse-mode (or (System/getenv "MODE") "full"))
+           clear-delay-ms (some-> (System/getenv "CLEAR_DELAY_MS") parse-long)}}]
   (let [count (or count 10)
         amount (or amount 100)
         credit-limit (or credit-limit (max 3000 (* count amount)))
@@ -149,9 +288,10 @@
                       :amount amount
                       :currency currency
                       :merchant-name merchant-name
-                      :rate-per-sec rate-per-sec}]
-    (println (str "Simulator → Kafka " topic " (bootstrap " kafka-bootstrap ")"))
+                      :rate-per-sec rate-per-sec
+                      :clear-delay-ms clear-delay-ms}]
+    (println (str "Simulator → Kafka mode=" mode " (bootstrap " kafka-bootstrap ")"))
     (when-not skip-seed
       (post-seed! core-url opts))
     (with-open [producer (make-producer kafka-bootstrap)]
-      (publish-batch! producer publish-opts))))
+      (publish-batch! producer mode publish-opts))))

@@ -8,6 +8,10 @@ Design: `.superpowers/docs/specs/2026-08-09-issuer-ledger-design.md`
 
 Auth hot path: Simulator → Kafka → Worker → Core (gRPC) → Datomic.
 
+## Plan 02 status
+
+Lifecycle hot path: Simulator publishes auth → clear → settle (or expire) on four Kafka topics; Worker dispatches each to Core `apply-*` endpoints.
+
 ## Dev
 
 ```bash
@@ -29,6 +33,27 @@ make run-sim       # seeds account/card, publishes 10 auths (amount 100)
 
 Expected: worker logs 10 `ApplyAuth ok … outcome=authorized` (or `declined` once held exceeds limit); held ≈ Σ authorized open amounts.
 
+## E2E smoke (Plan 02 — full lifecycle)
+
+Same four terminals; default simulator mode is `full`:
+
+```bash
+make compose-up
+make run-core
+make run-worker    # consumes auth, clear, settle, expire topics
+make run-sim       # MODE=full: auth → clear → settle per event
+```
+
+For each authorized auth amount **A**:
+
+| Stage | held | openBalance |
+| ----- | ---- | ----------- |
+| after auth | A | 0 |
+| after clear | 0 | A |
+| after settle | 0 | A (unchanged) |
+
+`MODE=expire`: after each auth, simulator publishes expire instead of clear/settle (held returns to 0).
+
 Simulator env (optional):
 
 | Variable | Default |
@@ -39,6 +64,8 @@ Simulator env (optional):
 | `CARD_ID` | `card-1` |
 | `COUNT` | `10` |
 | `AMOUNT` | `100` |
+| `MODE` | `full` (`auth-only`, `expire`) |
+| `CLEAR_DELAY_MS` | (none) |
 | `RATE_PER_SEC` | (burst) |
 | `SKIP_SEED` | `false` |
 

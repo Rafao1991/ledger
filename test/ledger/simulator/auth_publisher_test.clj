@@ -22,6 +22,64 @@
               :authId "e1"}
              parsed)))))
 
+(deftest clear-msg-json-format
+  (let [msg {:event-id "e-c1"
+             :account-id "a1"
+             :card-id "card-1"
+             :auth-id "e1"
+             :amount 100
+             :currency "BRL"
+             :clear-id "e-c1"}
+        parsed (json/read-str (pub/clear-msg->json msg) :key-fn keyword)]
+    (is (= {:eventId "e-c1"
+            :accountId "a1"
+            :cardId "card-1"
+            :authId "e1"
+            :amount 100
+            :currency "BRL"
+            :clearId "e-c1"}
+           parsed))))
+
+(deftest settle-msg-json-format
+  (let [msg {:event-id "e-s1"
+             :account-id "a1"
+             :card-id "card-1"
+             :clear-id "e-c1"
+             :settlement-id "e-s1"}
+        parsed (json/read-str (pub/settle-msg->json msg) :key-fn keyword)]
+    (is (= {:eventId "e-s1"
+            :accountId "a1"
+            :cardId "card-1"
+            :clearId "e-c1"
+            :settlementId "e-s1"}
+           parsed))))
+
+(deftest expire-msg-json-format
+  (let [msg {:event-id "e-x1"
+             :account-id "a1"
+             :card-id "card-1"
+             :auth-id "e1"}
+        parsed (json/read-str (pub/expire-msg->json msg) :key-fn keyword)]
+    (is (= {:eventId "e-x1"
+            :accountId "a1"
+            :cardId "card-1"
+            :authId "e1"}
+           parsed))))
+
+(deftest parse-mode-routing
+  (is (= :full (pub/parse-mode nil)))
+  (is (= :full (pub/parse-mode "full")))
+  (is (= :auth-only (pub/parse-mode "auth-only")))
+  (is (= :expire (pub/parse-mode "EXPIRE")))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                        #"invalid MODE"
+                        (pub/parse-mode "bogus"))))
+
+(deftest lifecycle-actions-by-mode
+  (is (= [] (pub/lifecycle-actions :auth-only)))
+  (is (= [:clear :settle] (pub/lifecycle-actions :full)))
+  (is (= [:expire] (pub/lifecycle-actions :expire))))
+
 (deftest seed-body-shape
   (is (= {:customer_id "sim-a1"
           :account_id "a1"
