@@ -65,7 +65,7 @@ Simulator env (optional):
 | `COUNT` | `10` |
 | `AMOUNT` | `100` |
 | `MODE` | `full` (`auth-only`, `expire`) |
-| `CLEAR_DELAY_MS` | (none) |
+| `CLEAR_DELAY_MS` | `200` when `MODE=full`; `0` if set explicitly |
 | `RATE_PER_SEC` | (burst) |
 | `SKIP_SEED` | `false` |
 

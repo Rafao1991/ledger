@@ -278,7 +278,8 @@
            credit-limit (some-> (System/getenv "CREDIT_LIMIT") parse-long)
            mode (parse-mode (or (System/getenv "MODE") "full"))
            clear-delay-ms (some-> (System/getenv "CLEAR_DELAY_MS") parse-long)}}]
-  (let [count (or count 10)
+  (let [clear-delay-ms (or clear-delay-ms (when (= mode :full) 200))
+        count (or count 10)
         amount (or amount 100)
         credit-limit (or credit-limit (max 3000 (* count amount)))
         opts {:account-id account-id :card-id card-id :credit-limit credit-limit}

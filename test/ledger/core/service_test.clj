@@ -69,3 +69,55 @@
     (is (= :expired (:outcome expire-r)))
     (is (= 0 (:held card)))
     (is (= 0 (:open-balance card)))))
+
+(defn- seed-two-accounts [s]
+  (svc/seed! s {:customer-id "c1" :account-id "a1" :billing-day 5
+                :cards [{:card-id "card-1" :credit-limit 3000 :last4 "9999" :token "t"}]})
+  (svc/seed! s {:customer-id "c2" :account-id "a2" :billing-day 10 :cards []}))
+
+(deftest clear-rejects-when-card-belongs-to-other-account
+  (let [store (mem/create-store)
+        service (svc/create-service store)
+        _ (seed-two-accounts service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+        before (store/get-card store "card-1")
+        r (svc/apply-clear! service {:event-id "e-clear" :account-id "a2" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})
+        after (store/get-card store "card-1")]
+    (is (= :rejected (:outcome r)))
+    (is (= :card-not-found (:reason r)))
+    (is (= (:held before) (:held after)))
+    (is (= (:open-balance before) (:open-balance after)))))
+
+(deftest settle-rejects-when-card-belongs-to-other-account
+  (let [store (mem/create-store)
+        service (svc/create-service store)
+        _ (seed-two-accounts service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+        _ (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})
+        before (store/get-card store "card-1")
+        r (svc/apply-settle! service {:event-id "e-settle" :account-id "a2" :card-id "card-1"
+                                      :clear-id "e-clear"})
+        after (store/get-card store "card-1")]
+    (is (= :rejected (:outcome r)))
+    (is (= :card-not-found (:reason r)))
+    (is (= (:held before) (:held after)))
+    (is (= (:open-balance before) (:open-balance after)))))
+
+(deftest expire-rejects-when-card-belongs-to-other-account
+  (let [store (mem/create-store)
+        service (svc/create-service store)
+        _ (seed-two-accounts service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+        before (store/get-card store "card-1")
+        r (svc/apply-expire! service {:event-id "e-expire" :account-id "a2" :card-id "card-1"
+                                      :auth-id "e-auth"})
+        after (store/get-card store "card-1")]
+    (is (= :rejected (:outcome r)))
+    (is (= :card-not-found (:reason r)))
+    (is (= (:held before) (:held after)))
+    (is (= (:open-balance before) (:open-balance after)))))

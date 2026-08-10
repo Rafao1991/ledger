@@ -11,6 +11,20 @@
   {:store fact-store
    :locks (locks/create-lock-table)})
 
+(defn- card-not-found-rejection
+  []
+  {:outcome :rejected
+   :reason :card-not-found
+   :facts-to-append []
+   :auth-patches []
+   :card-projection-patch {:held-delta 0 :open-balance-delta 0}})
+
+(defn- card-valid-for-account?
+  [st card-id account-id]
+  (when-let [card (store/get-card st card-id)]
+    (when (= (:account-id card) account-id)
+      card)))
+
 (defn seed!
   [service seed]
   (store/seed-customer! (:store service) seed)
@@ -51,11 +65,13 @@
             prior (store/lookup-event st event-id)]
         (if prior
           prior
-          (let [open-auth (store/find-open-auth st card-id auth-id)
-                decision (clear/decide-clear
-                          (assoc cmd
-                                 :open-auth open-auth
-                                 :prior-event-result nil))]
+          (let [decision (if-not (card-valid-for-account? st card-id account-id)
+                           (card-not-found-rejection)
+                           (let [open-auth (store/find-open-auth st card-id auth-id)]
+                             (clear/decide-clear
+                              (assoc cmd
+                                     :open-auth open-auth
+                                     :prior-event-result nil))))]
             (store/append-result!
              st
              {:event-id event-id
@@ -73,13 +89,15 @@
             prior (store/lookup-event st event-id)]
         (if prior
           prior
-          (let [clear-fact (store/find-clear st card-id clear-id)
-                already-settled? (store/clear-already-settled? st card-id clear-id)
-                decision (settle/decide-settle
-                          (assoc cmd
-                                 :clear-fact clear-fact
-                                 :already-settled? already-settled?
-                                 :prior-event-result nil))]
+          (let [decision (if-not (card-valid-for-account? st card-id account-id)
+                           (card-not-found-rejection)
+                           (let [clear-fact (store/find-clear st card-id clear-id)
+                                 already-settled? (store/clear-already-settled? st card-id clear-id)]
+                             (settle/decide-settle
+                              (assoc cmd
+                                     :clear-fact clear-fact
+                                     :already-settled? already-settled?
+                                     :prior-event-result nil))))]
             (store/append-result!
              st
              {:event-id event-id
@@ -97,11 +115,13 @@
             prior (store/lookup-event st event-id)]
         (if prior
           prior
-          (let [open-auth (store/find-open-auth st card-id auth-id)
-                decision (expire/decide-expire
-                          (assoc cmd
-                                 :open-auth open-auth
-                                 :prior-event-result nil))]
+          (let [decision (if-not (card-valid-for-account? st card-id account-id)
+                           (card-not-found-rejection)
+                           (let [open-auth (store/find-open-auth st card-id auth-id)]
+                             (expire/decide-expire
+                              (assoc cmd
+                                     :open-auth open-auth
+                                     :prior-event-result nil))))]
             (store/append-result!
              st
              {:event-id event-id
