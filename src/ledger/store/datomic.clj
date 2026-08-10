@@ -99,7 +99,16 @@
       (event->result
        (d/pull (d/db conn) '[*] [:event/id event-id])))
 
-    (append-auth-result! [_ {:keys [event-id account-id card-id result]}]
+    (find-open-auth [_ _card-id _auth-id]
+      nil)
+
+    (find-clear [_ _card-id _clear-id]
+      nil)
+
+    (clear-already-settled? [_ _card-id _clear-id]
+      false)
+
+    (append-result! [_ {:keys [event-id account-id card-id result]}]
       (if-let [prior (event->result
                       (d/pull (d/db conn) '[*] [:event/id event-id]))]
         prior
@@ -129,7 +138,10 @@
               (if-let [stored (event->result
                                (d/pull (d/db conn) '[*] [:event/id event-id]))]
                 stored
-                (throw e)))))))))
+                (throw e)))))))
+
+    (append-auth-result! [this payload]
+      (p/append-result! this payload))))
 
 (defn connect-mem [uri]
   (let [conn (d/connect uri)]
