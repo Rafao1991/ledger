@@ -18,7 +18,7 @@
 
 (defn decide-open-dispute
   [{:keys [event-id dispute-id clear-id clear-fact auth-status active-dispute
-           prior-event-result]}]
+           accepted-dispute prior-event-result]}]
   (if prior-event-result
     prior-event-result
     (cond
@@ -30,6 +30,11 @@
 
       active-dispute
       (reject :dispute-already-active :clear-id clear-id)
+
+      ;; An accepted dispute already credited this clear; a second one would
+      ;; credit the same amount again and drive open-balance negative.
+      accepted-dispute
+      (reject :clear-already-disputed :clear-id clear-id)
 
       :else
       {:outcome :opened

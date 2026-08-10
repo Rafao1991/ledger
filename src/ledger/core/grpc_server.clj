@@ -127,11 +127,11 @@
 
 (defn- with-idempotency-key
   [req headers]
-  (if (:event-id req)
-    req
-    (if-let [k (header-value headers "idempotency-key")]
+  (if (str/blank? (str (:event-id req)))
+    (if-let [k (not-empty (header-value headers "idempotency-key"))]
       (assoc req :event-id k)
-      req)))
+      req)
+    req))
 
 (defn- record-payment-request->domain
   [{:keys [event-id account-id card-id amount currency]}]
@@ -190,9 +190,16 @@
    :total_due total-due})
 
 (defn- close-statement-result->response
-  [{:keys [outcome statement]}]
+  [{:keys [outcome statement reason]}]
   (cond-> {:outcome (name outcome)}
-    statement (assoc :statement (statement->response statement))))
+    statement (assoc :statement (statement->response statement))
+    reason (assoc :reason (csk/->snake_case_string reason))))
+
+(defn- write-status
+  "Business rejections stay 200 with outcome=rejected; a blank event id is a
+  malformed request instead, since the command was never idempotency-scoped."
+  [{:keys [reason]}]
+  (if (= :missing-event-id reason) 400 200))
 
 (defn- dispute->response
   [{:keys [dispute-id account-id card-id clear-id auth-id amount status]}]
@@ -378,32 +385,32 @@
         [:post "/v1/record-payment"]
         (let [req (with-idempotency-key (parse-body body) headers)
               result (svc/record-payment! service (record-payment-request->domain req))]
-          (json-response 200 (payment-result->response result)))
+          (json-response (write-status result) (payment-result->response result)))
 
         [:post "/v1/open-dispute"]
         (let [req (with-idempotency-key (parse-body body) headers)
               result (svc/open-dispute! service (open-dispute-request->domain req))]
-          (json-response 200 (dispute-result->response result)))
+          (json-response (write-status result) (dispute-result->response result)))
 
         [:post "/v1/start-dispute-review"]
         (let [req (with-idempotency-key (parse-body body) headers)
               result (svc/start-dispute-review! service (dispute-action-request->domain req))]
-          (json-response 200 (dispute-result->response result)))
+          (json-response (write-status result) (dispute-result->response result)))
 
         [:post "/v1/accept-dispute"]
         (let [req (with-idempotency-key (parse-body body) headers)
               result (svc/accept-dispute! service (dispute-action-request->domain req))]
-          (json-response 200 (dispute-result->response result)))
+          (json-response (write-status result) (dispute-result->response result)))
 
         [:post "/v1/reject-dispute"]
         (let [req (with-idempotency-key (parse-body body) headers)
               result (svc/reject-dispute! service (dispute-action-request->domain req))]
-          (json-response 200 (dispute-result->response result)))
+          (json-response (write-status result) (dispute-result->response result)))
 
         [:post "/v1/close-statement"]
         (let [req (with-idempotency-key (parse-body body) headers)
               result (svc/close-statement! service (close-statement-request->domain req))]
-          (json-response 200 (close-statement-result->response result)))
+          (json-response (write-status result) (close-statement-result->response result)))
 
         (json-response 404 {:error "not found"})))
       (catch clojure.lang.ExceptionInfo e

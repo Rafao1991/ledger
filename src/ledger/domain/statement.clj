@@ -35,22 +35,35 @@
      (sum-amounts period-facts :payment)
      (sum-amounts period-facts :dispute-credit)))
 
+(defn statement-id-for
+  "Statement id defaults to the (idempotent) close event id."
+  [{:keys [event-id statement-id]}]
+  (or (not-empty statement-id) event-id))
+
 (defn decide-close-statement
-  [{:keys [event-id account-id statement-id period-facts prior-event-result]}]
+  [{:keys [event-id account-id period-facts existing-statement prior-event-result]
+    :as ctx}]
   (if prior-event-result
     prior-event-result
-    (let [sid (or (not-empty statement-id) event-id)
-          lines (build-lines period-facts)
-          due (total-due period-facts)]
-      {:outcome :closed
-       :statement {:statement-id sid
-                   :account-id account-id
-                   :status :closed
-                   :lines lines
-                   :total-due due}
-       :facts-to-append [{:fact-type :statement-closed
-                          :statement-id sid
-                          :account-id account-id
-                          :event-id event-id}]
-       :auth-patches []
-       :card-projection-patch (no-op-patch)})))
+    (let [sid (statement-id-for ctx)]
+      (if existing-statement
+        ;; A closed statement is immutable; a different close event reusing the
+        ;; same statement-id would silently overwrite its lines and total.
+        {:outcome :rejected
+         :reason :statement-already-exists
+         :statement-id sid
+         :facts-to-append []
+         :auth-patches []
+         :card-projection-patch (no-op-patch)}
+        {:outcome :closed
+         :statement {:statement-id sid
+                     :account-id account-id
+                     :status :closed
+                     :lines (build-lines period-facts)
+                     :total-due (total-due period-facts)}
+         :facts-to-append [{:fact-type :statement-closed
+                            :statement-id sid
+                            :account-id account-id
+                            :event-id event-id}]
+         :auth-patches []
+         :card-projection-patch (no-op-patch)}))))

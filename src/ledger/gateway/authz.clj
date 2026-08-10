@@ -31,6 +31,16 @@
     (forbidden! "ops role required"))
   nil)
 
+(defn require-customer!
+  "Throws ex-info {:status 403 :type :forbidden} unless claims include the customer role.
+
+  Guards writes that act on the account holder's behalf (payments, opening a
+  dispute) so an ops token cannot originate them."
+  [{:keys [roles]}]
+  (when-not (contains? roles :customer)
+    (forbidden! "customer role required"))
+  nil)
+
 (defn resolve-account-id
   "Resolve effective account-id from JWT claims and optional query param.
 

@@ -18,6 +18,7 @@
   (find-clear-by-id [this account-id clear-id])
   (auth-status-for-clear [this card-id clear-id])
   (find-active-dispute-for-clear [this account-id clear-id])
+  (find-accepted-dispute-for-clear [this account-id clear-id])
   (get-dispute [this dispute-id])
   (list-disputes-by-account [this account-id])
   (put-dispute! [this dispute-map])

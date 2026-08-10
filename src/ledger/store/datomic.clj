@@ -189,6 +189,16 @@
                        (= :settled (:fact-type f)))))
             facts)))
 
+(defn- disputes-for-clear [db account-id clear-id]
+  (->> (d/q '[:find (pull ?d [*])
+              :in $ ?account-id ?clear-id
+              :where
+              [?d :dispute/account-id ?account-id]
+              [?d :dispute/clear-id ?clear-id]]
+            db account-id clear-id)
+       (map first)
+       (map entity->dispute)))
+
 (defn- card-ids-for-account [db account-id]
   (->> (d/q '[:find ?card-id
               :in $ ?account-id
@@ -411,15 +421,13 @@
             :cleared))))
 
     (find-active-dispute-for-clear [_ account-id clear-id]
-      (->> (d/q '[:find (pull ?d [*])
-                  :in $ ?account-id ?clear-id
-                  :where
-                  [?d :dispute/account-id ?account-id]
-                  [?d :dispute/clear-id ?clear-id]]
-                (d/db conn) account-id clear-id)
-           (map first)
-           (map entity->dispute)
+      (->> (disputes-for-clear (d/db conn) account-id clear-id)
            (filter #(contains? active-dispute-statuses (:status %)))
+           first))
+
+    (find-accepted-dispute-for-clear [_ account-id clear-id]
+      (->> (disputes-for-clear (d/db conn) account-id clear-id)
+           (filter #(= :accepted (:status %)))
            first))
 
     (get-dispute [_ dispute-id]

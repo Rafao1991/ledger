@@ -235,6 +235,13 @@
                            (contains? active-dispute-statuses (:status %))))
              first))
 
+      (find-accepted-dispute-for-clear [_ account-id clear-id]
+        (->> (:disputes @state) vals
+             (filter #(and (= account-id (:account-id %))
+                           (= clear-id (:clear-id %))
+                           (= :accepted (:status %))))
+             first))
+
       (get-dispute [_ dispute-id]
         (get-in @state [:disputes dispute-id]))
 

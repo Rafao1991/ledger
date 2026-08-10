@@ -23,11 +23,22 @@
     (-> @(http/get url {:as :text})
         parse-response)))
 
+(defn scoped-event-id
+  "Namespace a client-chosen Idempotency-Key before it becomes a Core event id.
+
+  Core dedupes on event id across every command and account, so an unscoped key
+  would let a caller collide with (or replay) another account's event — for
+  example replaying an auth event id as a payment. Scoping by account + command
+  keeps each caller's keys inside their own namespace."
+  [account-id command idempotency-key]
+  (when-not (str/blank? idempotency-key)
+    (str account-id ":" command ":" idempotency-key)))
+
 (defn- http-post
-  [path body & [idempotency-key]]
+  [path body & [event-id]]
   (let [url (str (core-url) path)
         headers (cond-> {"Content-Type" "application/json"}
-                  idempotency-key (assoc "Idempotency-Key" idempotency-key))]
+                  event-id (assoc "Idempotency-Key" event-id))]
     (-> @(http/post url {:as :text
                          :headers headers
                          :body (json/write-str body)})
@@ -77,28 +88,28 @@
   [account-id {:keys [card-id amount]} idempotency-key]
   (http-post "/v1/record-payment"
              {:account_id account-id :card_id card-id :amount amount}
-             idempotency-key))
+             (scoped-event-id account-id "record-payment" idempotency-key)))
 
 (defn open-dispute
   [account-id {:keys [card-id clear-id]} idempotency-key]
   (http-post "/v1/open-dispute"
              {:account_id account-id :card_id card-id :clear_id clear-id}
-             idempotency-key))
+             (scoped-event-id account-id "open-dispute" idempotency-key)))
 
 (defn start-dispute-review
   [account-id dispute-id idempotency-key]
   (http-post "/v1/start-dispute-review"
              {:account_id account-id :dispute_id dispute-id}
-             idempotency-key))
+             (scoped-event-id account-id "start-dispute-review" idempotency-key)))
 
 (defn accept-dispute
   [account-id dispute-id idempotency-key]
   (http-post "/v1/accept-dispute"
              {:account_id account-id :dispute_id dispute-id}
-             idempotency-key))
+             (scoped-event-id account-id "accept-dispute" idempotency-key)))
 
 (defn reject-dispute
   [account-id dispute-id idempotency-key]
   (http-post "/v1/reject-dispute"
              {:account_id account-id :dispute_id dispute-id}
-             idempotency-key))
+             (scoped-event-id account-id "reject-dispute" idempotency-key)))

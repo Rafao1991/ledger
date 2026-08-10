@@ -234,6 +234,99 @@
     (is (= 1000 (:open-balance card)))
     (is (= 1 (count (svc/list-disputes service "a1"))))))
 
+(defn- cleared-service
+  "Seeded service with 1000 authorized+cleared on card-1 of account a1."
+  []
+  (let [{:keys [store service]} (seed-service)]
+    (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                              :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+    (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                               :auth-id "e-auth" :amount 1000 :currency "BRL"})
+    {:store store :service service}))
+
+(defn- accept-dispute-cycle!
+  [service suffix]
+  (let [open-r (svc/open-dispute! service {:event-id (str "e-open" suffix) :account-id "a1"
+                                           :card-id "card-1" :clear-id "e-clear"})
+        dispute-id (:dispute-id open-r)]
+    (svc/start-dispute-review! service {:event-id (str "e-review" suffix) :account-id "a1"
+                                        :dispute-id dispute-id})
+    (svc/accept-dispute! service {:event-id (str "e-accept" suffix) :account-id "a1"
+                                  :dispute-id dispute-id})
+    open-r))
+
+(deftest second-dispute-on-accepted-clear-is-rejected
+  (let [{:keys [store service]} (cleared-service)
+        _ (accept-dispute-cycle! service "-1")
+        after-first (store/get-card store "card-1")
+        retry (svc/open-dispute! service {:event-id "e-open-2" :account-id "a1"
+                                          :card-id "card-1" :clear-id "e-clear"})
+        after-retry (store/get-card store "card-1")]
+    (is (= 0 (:open-balance after-first)))
+    (is (= :rejected (:outcome retry)))
+    (is (= :clear-already-disputed (:reason retry)))
+    (is (= 0 (:open-balance after-retry)))
+    (is (= 1 (count (svc/list-disputes service "a1"))))))
+
+(deftest plan-04-writes-reject-blank-event-id
+  (let [{:keys [store service]} (cleared-service)
+        blank-cmds [[svc/record-payment! {:event-id nil :account-id "a1" :card-id "card-1"
+                                          :amount 100 :currency "BRL"}]
+                    [svc/record-payment! {:event-id "" :account-id "a1" :card-id "card-1"
+                                          :amount 100 :currency "BRL"}]
+                    [svc/open-dispute! {:event-id "  " :account-id "a1" :card-id "card-1"
+                                        :clear-id "e-clear"}]
+                    [svc/start-dispute-review! {:event-id nil :account-id "a1" :dispute-id "d1"}]
+                    [svc/accept-dispute! {:event-id nil :account-id "a1" :dispute-id "d1"}]
+                    [svc/reject-dispute! {:event-id nil :account-id "a1" :dispute-id "d1"}]
+                    [svc/close-statement! {:event-id nil :account-id "a1"}]]
+        results (mapv (fn [[f cmd]] (f service cmd)) blank-cmds)
+        card (store/get-card store "card-1")]
+    (is (every? #(= :rejected (:outcome %)) results))
+    (is (every? #(= :missing-event-id (:reason %)) results))
+    (is (= 1000 (:open-balance card)))
+    (is (empty? (svc/list-disputes service "a1")))
+    (is (empty? (svc/list-statements service "a1")))))
+
+(deftest dispute-transition-across-accounts-appends-nothing
+  (let [store (mem/create-store)
+        service (svc/create-service store)
+        _ (svc/seed! service {:customer-id "c1" :account-id "a1" :billing-day 5
+                              :cards [{:card-id "card-1" :credit-limit 3000 :last4 "1" :token "t"}]})
+        _ (svc/seed! service {:customer-id "c2" :account-id "a2" :billing-day 5
+                              :cards [{:card-id "card-2" :credit-limit 3000 :last4 "2" :token "t"}]})
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+        _ (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})
+        dispute-id (:dispute-id (svc/open-dispute! service {:event-id "e-open" :account-id "a1"
+                                                            :card-id "card-1" :clear-id "e-clear"}))
+        facts-before (store/card-facts store "card-1")
+        r (svc/start-dispute-review! service {:event-id "e-forbidden" :account-id "a2"
+                                              :dispute-id dispute-id})]
+    (is (= :rejected (:outcome r)))
+    (is (= :forbidden (:reason r)))
+    (is (nil? (store/lookup-event store "e-forbidden")))
+    (is (= facts-before (store/card-facts store "card-1")))
+    (is (= :open (:status (svc/get-dispute service "a1" dispute-id))))))
+
+(deftest close-statement-does-not-overwrite-existing-statement
+  (let [{:keys [service]} (cleared-service)
+        first-close (svc/close-statement! service {:event-id "e-close-1" :account-id "a1"
+                                                   :statement-id "stmt-1"})
+        _ (svc/apply-auth! service {:event-id "e-auth-2" :account-id "a1" :card-id "card-1"
+                                    :amount 500 :currency "BRL" :merchant {:name "Shop"}})
+        _ (svc/apply-clear! service {:event-id "e-clear-2" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth-2" :amount 500 :currency "BRL"})
+        second-close (svc/close-statement! service {:event-id "e-close-2" :account-id "a1"
+                                                    :statement-id "stmt-1"})
+        stored (svc/get-statement service "a1" "stmt-1")]
+    (is (= :closed (:outcome first-close)))
+    (is (= :rejected (:outcome second-close)))
+    (is (= :statement-already-exists (:reason second-close)))
+    (is (= 1000 (:total-due stored)))
+    (is (= 1 (count (svc/list-statements service "a1"))))))
+
 (deftest close-statement-through-service
   (let [{:keys [service]} (seed-service)
         _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"

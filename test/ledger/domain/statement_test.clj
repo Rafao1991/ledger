@@ -4,7 +4,7 @@
 
 (defn close-base [overrides]
   (merge {:event-id "close-1" :account-id "a1" :statement-id nil
-          :prior-event-result nil :period-facts []}
+          :prior-event-result nil :period-facts [] :existing-statement nil}
          overrides))
 
 (deftest close-builds-lines-from-period-facts
@@ -53,6 +53,18 @@
                                         :amount 50 :event-id "e1"}]}))]
     (is (= "stmt-custom" (get-in r [:statement :statement-id])))
     (is (= "stmt-custom" (get-in r [:facts-to-append 0 :statement-id])))))
+
+(deftest close-rejects-when-statement-id-already-closed
+  (let [r (sut/decide-close-statement
+           (close-base {:statement-id "stmt-custom"
+                        :existing-statement {:statement-id "stmt-custom" :status :closed
+                                             :total-due 900}
+                        :period-facts [{:fact-type :cleared :card-id "c1"
+                                        :amount 100 :event-id "e1"}]}))]
+    (is (= :rejected (:outcome r)))
+    (is (= :statement-already-exists (:reason r)))
+    (is (nil? (:statement r)))
+    (is (= [] (:facts-to-append r)))))
 
 (deftest build-lines-and-total-due-helpers
   (let [facts [{:fact-type :cleared :card-id "c1" :amount 400 :event-id "e1"}

@@ -278,6 +278,23 @@
       (is (= r1 r2))
       (is (= 200 s2)))))
 
+(deftest plan-04-writes-without-event-id-return-400
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (doseq [[path body] [["/v1/record-payment" {:account_id "a1" :card_id "card-1"
+                                                :amount 400 :currency "BRL"}]
+                         ["/v1/open-dispute" {:account_id "a1" :card_id "card-1"
+                                              :clear_id "e-clear"}]
+                         ["/v1/start-dispute-review" {:account_id "a1" :dispute_id "d1"}]
+                         ["/v1/accept-dispute" {:account_id "a1" :dispute_id "d1"}]
+                         ["/v1/reject-dispute" {:account_id "a1" :dispute_id "d1"}]
+                         ["/v1/close-statement" {:account_id "a1"}]]]
+      (testing path
+        (let [[status res] (post-json service path body)]
+          (is (= 400 status))
+          (is (= "rejected" (:outcome res)))
+          (is (= "missing_event_id" (:reason res))))))))
+
 (deftest dispute-lifecycle-http
   (let [service (svc/create-service (mem/create-store))]
     (seed-service! service)

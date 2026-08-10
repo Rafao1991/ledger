@@ -191,7 +191,9 @@ Worker should log `CloseStatement ok … outcome=closed`. List statements via Ga
 | `EVENT_ID` | `sc-1` |
 | `ACCOUNT_ID` | `a1` |
 | `STATEMENT_ID` | (optional) |
-| `SKIP_SEED` | `false` |
+| `SKIP_SEED` | `true` |
+
+`SKIP_SEED` defaults to `true` here: seeding resets the card projections, so re-seeding before a close would wipe the very balances the statement summarizes. Pass `SKIP_SEED=false` to seed anyway.
 
 Kafka JSON shape:
 

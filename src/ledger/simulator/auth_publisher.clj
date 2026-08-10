@@ -133,6 +133,15 @@
            :producer producer}
     statement-id (assoc :statement-id statement-id)))
 
+(defn skip-seed?
+  "Statement close summarizes an already-seeded period, and Core's seed resets the
+   card projections it would report, so that mode skips the seed unless SKIP_SEED
+   is explicitly \"false\". Publishing modes keep the opt-in default."
+  [mode env-value]
+  (if (= :statement-close mode)
+    (not= "false" env-value)
+    (= "true" env-value)))
+
 (defn lifecycle-actions
   [mode]
   (case mode
@@ -264,7 +273,7 @@
            account-id (or (System/getenv "ACCOUNT_ID") "a1")
            event-id (or (System/getenv "EVENT_ID") "sc-1")
            card-id (or (System/getenv "CARD_ID") "card-1")
-           skip-seed (= "true" (System/getenv "SKIP_SEED"))
+           skip-seed (skip-seed? :statement-close (System/getenv "SKIP_SEED"))
            credit-limit (some-> (System/getenv "CREDIT_LIMIT") parse-long)
            statement-id (System/getenv "STATEMENT_ID")}}]
   (let [credit-limit (or credit-limit 3000)
@@ -331,37 +340,39 @@
            currency (or (System/getenv "CURRENCY") "BRL")
            merchant-name (or (System/getenv "MERCHANT_NAME") "Simulator Shop")
            rate-per-sec (some-> (System/getenv "RATE_PER_SEC") parse-double)
-           skip-seed (= "true" (System/getenv "SKIP_SEED"))
            credit-limit (some-> (System/getenv "CREDIT_LIMIT") parse-long)
            mode (parse-mode (or (System/getenv "MODE") "full"))
            clear-delay-ms (some-> (System/getenv "CLEAR_DELAY_MS") parse-long)
            event-id (or (System/getenv "EVENT_ID") "sc-1")
            statement-id (System/getenv "STATEMENT_ID")}}]
-  (if (= mode :statement-close)
-    (run-statement-close-publisher!
-     :kafka-bootstrap kafka-bootstrap
-     :core-url core-url
-     :account-id account-id
-     :event-id event-id
-     :statement-id statement-id
-     :skip-seed skip-seed
-     :card-id card-id
-     :credit-limit credit-limit)
-    (let [clear-delay-ms (or clear-delay-ms (when (= mode :full) 200))
-          count (or count 10)
-          amount (or amount 100)
-          credit-limit (or credit-limit (max 3000 (* count amount)))
-          opts {:account-id account-id :card-id card-id :credit-limit credit-limit}
-          publish-opts {:count count
-                        :account-id account-id
-                        :card-id card-id
-                        :amount amount
-                        :currency currency
-                        :merchant-name merchant-name
-                        :rate-per-sec rate-per-sec
-                        :clear-delay-ms clear-delay-ms}]
-      (println (str "Simulator → Kafka mode=" mode " (bootstrap " kafka-bootstrap ")"))
-      (when-not skip-seed
-        (post-seed! core-url opts))
-      (with-open [producer (make-producer kafka-bootstrap)]
-        (publish-batch! producer mode publish-opts)))))
+  (let [skip-seed (if (some? skip-seed)
+                    skip-seed
+                    (skip-seed? mode (System/getenv "SKIP_SEED")))]
+    (if (= mode :statement-close)
+      (run-statement-close-publisher!
+       :kafka-bootstrap kafka-bootstrap
+       :core-url core-url
+       :account-id account-id
+       :event-id event-id
+       :statement-id statement-id
+       :skip-seed skip-seed
+       :card-id card-id
+       :credit-limit credit-limit)
+      (let [clear-delay-ms (or clear-delay-ms (when (= mode :full) 200))
+            count (or count 10)
+            amount (or amount 100)
+            credit-limit (or credit-limit (max 3000 (* count amount)))
+            opts {:account-id account-id :card-id card-id :credit-limit credit-limit}
+            publish-opts {:count count
+                          :account-id account-id
+                          :card-id card-id
+                          :amount amount
+                          :currency currency
+                          :merchant-name merchant-name
+                          :rate-per-sec rate-per-sec
+                          :clear-delay-ms clear-delay-ms}]
+        (println (str "Simulator → Kafka mode=" mode " (bootstrap " kafka-bootstrap ")"))
+        (when-not skip-seed
+          (post-seed! core-url opts))
+        (with-open [producer (make-producer kafka-bootstrap)]
+          (publish-batch! producer mode publish-opts))))))

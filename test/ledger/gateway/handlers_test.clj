@@ -34,12 +34,13 @@
                               :roles ["ops"]})))
 
 (defn- post-json
-  [handler uri & {:keys [authorization query-string body]}]
+  [handler uri & {:keys [authorization query-string body idempotency-key]}]
   (let [{:keys [status body]} (handler {:request-method :post
                                         :uri uri
                                         :query-string query-string
                                         :headers (cond-> {}
-                                                   authorization (assoc "authorization" authorization))
+                                                   authorization (assoc "authorization" authorization)
+                                                   idempotency-key (assoc "idempotency-key" idempotency-key))
                                         :body (json/write-str (or body {}))})]
     [status (when body (json/read-str body :key-fn keyword))]))
 
@@ -151,10 +152,90 @@
     (let [handler (handlers/make-handler)
           [status body] (post-json handler "/v1/disputes"
                                    :authorization (customer-auth "acc-1")
+                                   :idempotency-key "idem-open-1"
                                    :body {:card_id "card-1" :clear_id "clr-1"})]
       (is (= 200 status))
       (is (= "opened" (:outcome body)))
       (is (= "d1" (:dispute_id body))))))
+
+(deftest post-writes-require-idempotency-key
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/record-payment (fn [& _] {:status 200 :body {:outcome "paid"}})
+                core/open-dispute (fn [& _] {:status 200 :body {:outcome "opened"}})
+                core/accept-dispute (fn [& _] {:status 200 :body {:outcome "accepted"}})]
+    (let [handler (handlers/make-handler)]
+      (testing "payments"
+        (let [[status body] (post-json handler "/v1/payments"
+                                       :authorization (customer-auth "acc-1")
+                                       :body {:card_id "card-1" :amount 100})]
+          (is (= 400 status))
+          (is (= "missing Idempotency-Key header" (:error body)))))
+      (testing "open dispute"
+        (let [[status body] (post-json handler "/v1/disputes"
+                                       :authorization (customer-auth "acc-1")
+                                       :body {:card_id "card-1" :clear_id "clr-1"})]
+          (is (= 400 status))
+          (is (= "missing Idempotency-Key header" (:error body)))))
+      (testing "ops dispute accept"
+        (let [[status body] (post-json handler "/v1/disputes/d1/accept"
+                                       :authorization (ops-auth)
+                                       :query-string "account_id=acc-1")]
+          (is (= 400 status))
+          (is (= "missing Idempotency-Key header" (:error body))))))))
+
+(deftest customer-only-writes-reject-ops-tokens
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/record-payment (fn [& _] {:status 200 :body {:outcome "paid"}})
+                core/open-dispute (fn [& _] {:status 200 :body {:outcome "opened"}})]
+    (let [handler (handlers/make-handler)]
+      (testing "payments"
+        (let [[status body] (post-json handler "/v1/payments"
+                                       :authorization (ops-auth)
+                                       :query-string "account_id=acc-1"
+                                       :idempotency-key "idem-1"
+                                       :body {:card_id "card-1" :amount 100})]
+          (is (= 403 status))
+          (is (= "customer role required" (:error body)))))
+      (testing "open dispute"
+        (let [[status body] (post-json handler "/v1/disputes"
+                                       :authorization (ops-auth)
+                                       :query-string "account_id=acc-1"
+                                       :idempotency-key "idem-2"
+                                       :body {:card_id "card-1" :clear_id "clr-1"})]
+          (is (= 403 status))
+          (is (= "customer role required" (:error body))))))))
+
+(deftest core-business-reject-maps-to-422
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/open-dispute (fn [& _]
+                                    {:status 200
+                                     :body {:outcome "rejected"
+                                            :reason "clear_already_disputed"
+                                            :dispute_id "d1"}})]
+    (let [handler (handlers/make-handler)
+          [status body] (post-json handler "/v1/disputes"
+                                   :authorization (customer-auth "acc-1")
+                                   :idempotency-key "idem-3"
+                                   :body {:card_id "card-1" :clear_id "clr-1"})]
+      (is (= 422 status))
+      (is (= "clear_already_disputed" (:reason body))))))
+
+(deftest dispute-rejection-outcome-stays-200
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/reject-dispute (fn [& _]
+                                      {:status 200
+                                       :body {:outcome "rejected" :dispute_id "d1"}})]
+    (let [handler (handlers/make-handler)
+          [status body] (post-json handler "/v1/disputes/d1/reject"
+                                   :authorization (ops-auth)
+                                   :query-string "account_id=acc-1"
+                                   :idempotency-key "idem-4")]
+      (is (= 200 status))
+      (is (= "rejected" (:outcome body))))))
 
 (deftest post-dispute-review-requires-ops
   (rate-limit/reset-buckets!)

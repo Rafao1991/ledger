@@ -102,6 +102,16 @@
   (is (= [:clear :settle] (pub/lifecycle-actions :full)))
   (is (= [:expire] (pub/lifecycle-actions :expire))))
 
+(deftest skip-seed-defaults-per-mode
+  (testing "statement-close skips the seed so it cannot wipe the closing period"
+    (is (true? (pub/skip-seed? :statement-close nil)))
+    (is (true? (pub/skip-seed? :statement-close "true")))
+    (is (false? (pub/skip-seed? :statement-close "false"))))
+  (testing "publishing modes still seed by default"
+    (is (false? (pub/skip-seed? :full nil)))
+    (is (false? (pub/skip-seed? :expire "false")))
+    (is (true? (pub/skip-seed? :full "true")))))
+
 (deftest seed-body-shape
   (is (= {:customer_id "sim-a1"
           :account_id "a1"

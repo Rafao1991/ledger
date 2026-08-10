@@ -7,7 +7,9 @@
 #   ACCOUNT_ID       default a1
 #   EVENT_ID         default sc-1
 #   STATEMENT_ID     optional
-#   SKIP_SEED        default false (set true to skip Core /v1/seed)
+#   SKIP_SEED        default true — Core /v1/seed resets card balances, which
+#                    would empty the period this close is meant to summarize.
+#                    Set SKIP_SEED=false to seed anyway.
 #
 # Usage:
 #   ./scripts/publish-statement-close.sh

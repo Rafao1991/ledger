@@ -193,7 +193,29 @@
                                 (http-request gw-port :get (str "/v1/disputes/" dispute-id)
                                              :authorization customer)]
                             (is (= 200 status))
-                            (is (= "accepted" (:status body))))))))
+                            (is (= "accepted" (:status body)))))
+
+                        (testing "a second dispute on the credited clear is refused with 422"
+                          (let [before (:body (http-request gw-port :get "/v1/cards/card-1"
+                                                            :authorization customer))
+                                {:keys [status body]}
+                                (http-request gw-port :post "/v1/disputes"
+                                             :authorization customer
+                                             :idempotency-key "e-gw-it-dispute-open-2"
+                                             :body {:card_id "card-1" :clear_id clear-id})
+                                after (:body (http-request gw-port :get "/v1/cards/card-1"
+                                                           :authorization customer))]
+                            (is (= 422 status))
+                            (is (= "clear_already_disputed" (:reason body)))
+                            (is (= (:open_balance before) (:open_balance after)))))
+
+                        (testing "writes without an Idempotency-Key are refused"
+                          (let [{:keys [status body]}
+                                (http-request gw-port :post "/v1/payments"
+                                             :authorization customer
+                                             :body {:card_id "card-1" :amount 50})]
+                            (is (= 400 status))
+                            (is (= "missing Idempotency-Key header" (:error body))))))))
 
                   (testing "close statement on Core (no public route) then list via Gateway"
                     (is (= "closed"

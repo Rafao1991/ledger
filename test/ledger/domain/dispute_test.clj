@@ -8,7 +8,8 @@
           :clear-fact {:fact-type :cleared :clear-id "cl1" :auth-id "auth1"
                        :amount 100 :card-id "c1"}
           :auth-status :cleared
-          :active-dispute nil}
+          :active-dispute nil
+          :accepted-dispute nil}
          overrides))
 
 (defn transition-base [overrides]
@@ -43,6 +44,14 @@
   (is (= :dispute-already-active
          (:reason (sut/decide-open-dispute
                    (open-base {:active-dispute {:dispute-id "d0" :status :open}}))))))
+
+(deftest open-rejects-when-clear-already-credited
+  (let [r (sut/decide-open-dispute
+           (open-base {:accepted-dispute {:dispute-id "d0" :status :accepted}}))]
+    (is (= :rejected (:outcome r)))
+    (is (= :clear-already-disputed (:reason r)))
+    (is (= [] (:facts-to-append r)))
+    (is (= 0 (get-in r [:card-projection-patch :open-balance-delta])))))
 
 (deftest start-review-only-from-open
   (let [r (sut/decide-start-review
