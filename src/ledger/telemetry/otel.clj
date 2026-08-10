@@ -1,0 +1,88 @@
+(ns ledger.telemetry.otel
+  (:require [ledger.telemetry :as tel])
+  (:import [io.opentelemetry.api GlobalOpenTelemetry]
+           [io.opentelemetry.api.common Attributes AttributesBuilder]
+           [io.opentelemetry.api.metrics LongCounter DoubleHistogram DoubleGauge]
+           [io.opentelemetry.api.trace Span StatusCode Tracer]))
+
+(defn- attr-key [k]
+  (if (keyword? k) (name k) (str k)))
+
+(defn- attr-value [v]
+  (cond
+    (nil? v) ""
+    (or (string? v) (number? v) (boolean? v)) v
+    :else (str v)))
+
+(defn- attrs->otel [attrs]
+  (let [^AttributesBuilder builder (Attributes/builder)]
+    (doseq [[k v] attrs]
+      (let [key (attr-key k)
+            val (attr-value v)]
+        (cond
+          (string? val) (.put builder key ^String val)
+          (integer? val) (.put builder key (long val))
+          (float? val) (.put builder key (double val))
+          (and (number? val) (not (integer? val))) (.put builder key (double val))
+          (boolean? val) (.put builder key (boolean val))
+          :else (.put builder key (str val)))))
+    (.build builder)))
+
+(defn- tracer ^Tracer []
+  (.getTracer (GlobalOpenTelemetry/get) "ledger"))
+
+(defn- meter []
+  (.getMeter (GlobalOpenTelemetry/get) "ledger"))
+
+(defn- safe-call [f]
+  (try
+    (f)
+    (catch Exception _ nil)))
+
+(defn create []
+  (reify tel/Telemetry
+    (start-span! [_ name attrs]
+      (safe-call
+       (fn []
+         (let [^Span span (-> (.spanBuilder (tracer) name)
+                              (.setAllAttributes (attrs->otel attrs))
+                              (.startSpan))]
+           (.makeCurrent span)
+           span))))
+
+    (end-span! [_ span attrs]
+      (safe-call
+       (fn []
+         (when (instance? Span span)
+           (let [^Span s span]
+             (doseq [[k v] attrs]
+               (.setAttribute s (attr-key k) (attr-value v)))
+             (case (:status attrs)
+               :ok (.setStatus s StatusCode/OK)
+               :error (.setStatus s StatusCode/ERROR (or (:error attrs) "error"))
+               nil)
+             (.end s))))))
+
+    (add-event! [_ span event-name attrs]
+      (safe-call
+       (fn []
+         (when (instance? Span span)
+           (.addEvent ^Span span event-name (attrs->otel attrs))))))
+
+    (inc-counter! [_ name attrs]
+      (safe-call
+       (fn []
+         (let [^LongCounter counter (.build (.builder (.counterBuilder (meter) name)))]
+           (.add counter 1 (attrs->otel attrs))))))
+
+    (record-duration-ms! [_ name duration-ms attrs]
+      (safe-call
+       (fn []
+         (let [^DoubleHistogram histogram (.build (.builder (.histogramBuilder (meter) name)))]
+           (.record histogram (/ duration-ms 1000.0) (attrs->otel attrs))))))
+
+    (set-gauge! [_ name value attrs]
+      (safe-call
+       (fn []
+         (let [^DoubleGauge gauge (.build (.builder (.gaugeBuilder (meter) name)))]
+           (.set gauge (double value) (attrs->otel attrs))))))))

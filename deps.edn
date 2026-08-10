@@ -11,7 +11,11 @@
         camel-snake-kebab/camel-snake-kebab {:mvn/version "0.4.3"}
         http-kit/http-kit {:mvn/version "2.8.0"}
         org.clojure/data.json {:mvn/version "2.5.1"}
-        buddy/buddy-sign {:mvn/version "3.5.351"}}
+        buddy/buddy-sign {:mvn/version "3.5.351"}
+        io.opentelemetry/opentelemetry-api {:mvn/version "1.43.0"}
+        io.opentelemetry/opentelemetry-sdk {:mvn/version "1.43.0"}
+        io.opentelemetry/opentelemetry-exporter-otlp {:mvn/version "1.43.0"}
+        io.opentelemetry/opentelemetry-sdk-extension-autoconfigure {:mvn/version "1.43.0"}}
  :aliases
  {:test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
