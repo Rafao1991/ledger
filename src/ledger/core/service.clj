@@ -4,6 +4,9 @@
             [ledger.domain.clear :as clear]
             [ledger.domain.settle :as settle]
             [ledger.domain.expire :as expire]
+            [ledger.domain.payment :as payment]
+            [ledger.domain.dispute :as dispute]
+            [ledger.domain.statement :as statement]
             [ledger.domain.read :as read]
             [ledger.domain.projections :as proj]
             [ledger.core.locks :as locks]))
@@ -26,6 +29,15 @@
   (when-let [card (store/get-card st card-id)]
     (when (= (:account-id card) account-id)
       card)))
+
+(defn- dispute-forbidden-rejection
+  [dispute-id]
+  {:outcome :rejected
+   :reason :forbidden
+   :dispute-id dispute-id
+   :facts-to-append []
+   :auth-patches []
+   :card-projection-patch {:held-delta 0 :open-balance-delta 0}})
 
 (defn seed!
   [service seed]
@@ -130,6 +142,136 @@
               :account-id account-id
               :card-id card-id
               :result decision})))))))
+
+(defn record-payment!
+  [service {:keys [event-id account-id card-id] :as cmd}]
+  (locks/with-account-lock
+    (:locks service)
+    account-id
+    (fn []
+      (let [st (:store service)
+            prior (store/lookup-event st event-id)]
+        (if prior
+          prior
+          (let [card (card-valid-for-account? st card-id account-id)
+                decision (payment/decide-payment
+                          (assoc cmd :card card :prior-event-result nil))]
+            (store/append-result!
+             st
+             {:event-id event-id
+              :account-id account-id
+              :card-id card-id
+              :result decision})))))))
+
+(defn open-dispute!
+  [service {:keys [event-id account-id card-id clear-id dispute-id] :as cmd}]
+  (locks/with-account-lock
+    (:locks service)
+    account-id
+    (fn []
+      (let [st (:store service)
+            prior (store/lookup-event st event-id)]
+        (if prior
+          prior
+          (let [did (or dispute-id (str (java.util.UUID/randomUUID)))
+                card (card-valid-for-account? st card-id account-id)
+                clear-fact (when card (store/find-clear st card-id clear-id))
+                auth-status (when card (store/auth-status-for-clear st card-id clear-id))
+                active-dispute (store/find-active-dispute-for-clear st account-id clear-id)
+                decision (if-not card
+                           (card-not-found-rejection)
+                           (dispute/decide-open-dispute
+                            (assoc cmd
+                                   :dispute-id did
+                                   :clear-fact clear-fact
+                                   :auth-status auth-status
+                                   :active-dispute active-dispute
+                                   :prior-event-result nil)))]
+            (store/append-result!
+             st
+             {:event-id event-id
+              :account-id account-id
+              :card-id card-id
+              :result decision})))))))
+
+(defn- transition-dispute!
+  [service {:keys [event-id account-id dispute-id] :as cmd} decide-fn]
+  (locks/with-account-lock
+    (:locks service)
+    account-id
+    (fn []
+      (let [st (:store service)
+            prior (store/lookup-event st event-id)]
+        (if prior
+          prior
+          (let [dispute (store/get-dispute st dispute-id)
+                mismatched? (and dispute (not= (:account-id dispute) account-id))
+                decision (if mismatched?
+                           (dispute-forbidden-rejection dispute-id)
+                           (decide-fn (assoc cmd :dispute dispute :prior-event-result nil)))
+                card-id (:card-id dispute)]
+            (store/append-result!
+             st
+             {:event-id event-id
+              :account-id account-id
+              :card-id card-id
+              :result decision})))))))
+
+(defn start-dispute-review!
+  [service cmd]
+  (transition-dispute! service cmd dispute/decide-start-review))
+
+(defn accept-dispute!
+  [service cmd]
+  (transition-dispute! service cmd dispute/decide-accept-dispute))
+
+(defn reject-dispute!
+  [service cmd]
+  (transition-dispute! service cmd dispute/decide-reject-dispute))
+
+(defn close-statement!
+  [service {:keys [event-id account-id] :as cmd}]
+  (locks/with-account-lock
+    (:locks service)
+    account-id
+    (fn []
+      (let [st (:store service)
+            prior (store/lookup-event st event-id)]
+        (if prior
+          prior
+          (let [period-facts (store/open-period-facts st account-id)
+                decision (statement/decide-close-statement
+                          (assoc cmd :period-facts period-facts :prior-event-result nil))]
+            (store/append-result!
+             st
+             {:event-id event-id
+              :account-id account-id
+              :card-id nil
+              :result decision})))))))
+
+(defn list-statements
+  [service account-id]
+  (when (store/get-account (:store service) account-id)
+    (store/list-statements-by-account (:store service) account-id)))
+
+(defn get-statement
+  [service account-id statement-id]
+  (when (store/get-account (:store service) account-id)
+    (let [statement (store/get-statement (:store service) statement-id)]
+      (when (= account-id (:account-id statement))
+        statement))))
+
+(defn list-disputes
+  [service account-id]
+  (when (store/get-account (:store service) account-id)
+    (store/list-disputes-by-account (:store service) account-id)))
+
+(defn get-dispute
+  [service account-id dispute-id]
+  (when (store/get-account (:store service) account-id)
+    (let [dispute (store/get-dispute (:store service) dispute-id)]
+      (when (= account-id (:account-id dispute))
+        dispute))))
 
 (defn- card->view
   [st card]

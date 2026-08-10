@@ -15,6 +15,16 @@ service LedgerCore {
   rpc GetCard (GetCardRequest) returns (GetCardResponse);
   rpc ListTransactions (ListTransactionsRequest) returns (ListTransactionsResponse);
   rpc GetTransaction (GetTransactionRequest) returns (GetTransactionResponse);
+  rpc RecordPayment (RecordPaymentRequest) returns (RecordPaymentResponse);
+  rpc OpenDispute (OpenDisputeRequest) returns (OpenDisputeResponse);
+  rpc StartDisputeReview (DisputeActionRequest) returns (DisputeActionResponse);
+  rpc AcceptDispute (DisputeActionRequest) returns (DisputeActionResponse);
+  rpc RejectDispute (DisputeActionRequest) returns (DisputeActionResponse);
+  rpc CloseStatement (CloseStatementRequest) returns (CloseStatementResponse);
+  rpc ListStatements (ListStatementsRequest) returns (ListStatementsResponse);
+  rpc GetStatement (GetStatementRequest) returns (GetStatementResponse);
+  rpc ListDisputes (ListDisputesRequest) returns (ListDisputesResponse);
+  rpc GetDispute (GetDisputeRequest) returns (GetDisputeResponse);
 }
 
 message SeedRequest {
@@ -177,4 +187,115 @@ message GetTransactionRequest {
 
 message GetTransactionResponse {
   TransactionView transaction = 1;
+}
+
+message RecordPaymentRequest {
+  string event_id = 1;
+  string account_id = 2;
+  string card_id = 3;
+  int64 amount = 4;
+  string currency = 5;
+}
+
+message RecordPaymentResponse {
+  string outcome = 1; // paid | rejected
+  string reason = 2;
+}
+
+message OpenDisputeRequest {
+  string event_id = 1;
+  string account_id = 2;
+  string card_id = 3;
+  string clear_id = 4;
+  string dispute_id = 5;
+}
+
+message OpenDisputeResponse {
+  string outcome = 1; // opened | rejected
+  string dispute_id = 2;
+  string reason = 3;
+}
+
+message DisputeActionRequest {
+  string event_id = 1;
+  string account_id = 2;
+  string dispute_id = 3;
+}
+
+message DisputeActionResponse {
+  string outcome = 1; // under_review | accepted | rejected
+  string dispute_id = 2;
+  string reason = 3;
+}
+
+message CloseStatementRequest {
+  string event_id = 1;
+  string account_id = 2;
+  string statement_id = 3;
+}
+
+message StatementLine {
+  string fact_type = 1;
+  int64 amount = 2;
+  string event_id = 3;
+  string card_id = 4;
+  string auth_id = 5;
+  string clear_id = 6;
+}
+
+message StatementView {
+  string statement_id = 1;
+  string account_id = 2;
+  string status = 3;
+  repeated StatementLine lines = 4;
+  int64 total_due = 5;
+}
+
+message CloseStatementResponse {
+  string outcome = 1; // closed
+  StatementView statement = 2;
+}
+
+message ListStatementsRequest {
+  string account_id = 1;
+}
+
+message ListStatementsResponse {
+  repeated StatementView statements = 1;
+}
+
+message GetStatementRequest {
+  string account_id = 1;
+  string statement_id = 2;
+}
+
+message GetStatementResponse {
+  StatementView statement = 1;
+}
+
+message DisputeView {
+  string dispute_id = 1;
+  string account_id = 2;
+  string card_id = 3;
+  string clear_id = 4;
+  string auth_id = 5;
+  int64 amount = 6;
+  string status = 7;
+}
+
+message ListDisputesRequest {
+  string account_id = 1;
+}
+
+message ListDisputesResponse {
+  repeated DisputeView disputes = 1;
+}
+
+message GetDisputeRequest {
+  string account_id = 1;
+  string dispute_id = 2;
+}
+
+message GetDisputeResponse {
+  DisputeView dispute = 1;
 }

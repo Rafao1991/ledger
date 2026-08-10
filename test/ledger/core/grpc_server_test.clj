@@ -5,11 +5,12 @@
             [ledger.store.memory :as mem]
             [ledger.core.service :as svc]))
 
-(defn- post-json [service path body]
+(defn- post-json [service path body & [headers]]
   (let [handler (grpc/make-handler service)
-        {:keys [status body]} (handler {:request-method :post
-                                        :uri path
-                                        :body (json/write-str body)})]
+        {:keys [status body]} (handler (cond-> {:request-method :post
+                                                :uri path
+                                                :body (json/write-str body)}
+                                         headers (assoc :headers headers)))]
     [status (json/read-str body :key-fn keyword)]))
 
 (defn- get-json [service path & [query-string]]
@@ -236,3 +237,119 @@
       (is (= 404 miss-status))
       (is (= 404 (first (get-json service "/v1/internal/accounts/a1/cards/missing"))))
       (is (= 404 (first (get-json service "/v1/internal/accounts/a1/transactions/missing")))))))
+
+(deftest record-payment-http
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (post-json service "/v1/apply-auth"
+               {:event_id "e-auth" :account_id "a1" :card_id "card-1"
+                :amount 1000 :currency "BRL" :merchant_name "Shop" :auth_id "e-auth"})
+    (post-json service "/v1/apply-clear"
+               {:event_id "e-clear" :account_id "a1" :card_id "card-1"
+                :auth_id "e-auth" :amount 1000 :currency "BRL"})
+    (let [[s1 r1] (post-json service "/v1/record-payment"
+                            {:event_id "e-pay" :account_id "a1" :card_id "card-1"
+                             :amount 400 :currency "BRL"})
+          [s2 r2] (post-json service "/v1/record-payment"
+                            {:event_id "e-pay" :account_id "a1" :card_id "card-1"
+                             :amount 400 :currency "BRL"})]
+      (is (= 200 s1))
+      (is (= "paid" (:outcome r1)))
+      (is (= r1 r2))
+      (is (= 200 s2)))))
+
+(deftest record-payment-idempotency-key-header-http
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (post-json service "/v1/apply-auth"
+               {:event_id "e-auth" :account_id "a1" :card_id "card-1"
+                :amount 1000 :currency "BRL" :merchant_name "Shop" :auth_id "e-auth"})
+    (post-json service "/v1/apply-clear"
+               {:event_id "e-clear" :account_id "a1" :card_id "card-1"
+                :auth_id "e-auth" :amount 1000 :currency "BRL"})
+    (let [[s1 r1] (post-json service "/v1/record-payment"
+                            {:account_id "a1" :card_id "card-1" :amount 400 :currency "BRL"}
+                            {"idempotency-key" "idem-1"})
+          [s2 r2] (post-json service "/v1/record-payment"
+                            {:account_id "a1" :card_id "card-1" :amount 400 :currency "BRL"}
+                            {"idempotency-key" "idem-1"})]
+      (is (= 200 s1))
+      (is (= "paid" (:outcome r1)))
+      (is (= r1 r2))
+      (is (= 200 s2)))))
+
+(deftest dispute-lifecycle-http
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (post-json service "/v1/apply-auth"
+               {:event_id "e-auth" :account_id "a1" :card_id "card-1"
+                :amount 1000 :currency "BRL" :merchant_name "Shop" :auth_id "e-auth"})
+    (post-json service "/v1/apply-clear"
+               {:event_id "e-clear" :account_id "a1" :card_id "card-1"
+                :auth_id "e-auth" :amount 1000 :currency "BRL"})
+    (let [[open-status open-res] (post-json service "/v1/open-dispute"
+                                            {:event_id "e-open" :account_id "a1"
+                                             :card_id "card-1" :clear_id "e-clear"})
+          dispute-id (:dispute_id open-res)
+          [review-status review-res] (post-json service "/v1/start-dispute-review"
+                                                 {:event_id "e-review" :account_id "a1"
+                                                  :dispute_id dispute-id})
+          [accept-status accept-res] (post-json service "/v1/accept-dispute"
+                                                {:event_id "e-accept" :account_id "a1"
+                                                 :dispute_id dispute-id})
+          [disputes-status disputes-res] (get-json service "/v1/internal/accounts/a1/disputes")
+          [dispute-status dispute-res] (get-json service (str "/v1/internal/accounts/a1/disputes/" dispute-id))]
+      (is (= 200 open-status))
+      (is (= "opened" (:outcome open-res)))
+      (is (some? dispute-id))
+      (is (= 200 review-status))
+      (is (= "under-review" (:outcome review-res)))
+      (is (= 200 accept-status))
+      (is (= "accepted" (:outcome accept-res)))
+      (is (= 200 disputes-status))
+      (is (= 1 (count (:disputes disputes-res))))
+      (is (= 200 dispute-status))
+      (is (= "accepted" (:status dispute-res))))))
+
+(deftest dispute-reject-http
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (post-json service "/v1/apply-auth"
+               {:event_id "e-auth" :account_id "a1" :card_id "card-1"
+                :amount 1000 :currency "BRL" :merchant_name "Shop" :auth_id "e-auth"})
+    (post-json service "/v1/apply-clear"
+               {:event_id "e-clear" :account_id "a1" :card_id "card-1"
+                :auth_id "e-auth" :amount 1000 :currency "BRL"})
+    (let [[_ open-res] (post-json service "/v1/open-dispute"
+                                 {:event_id "e-open" :account_id "a1"
+                                  :card_id "card-1" :clear_id "e-clear"})
+          dispute-id (:dispute_id open-res)
+          _ (post-json service "/v1/start-dispute-review"
+                       {:event_id "e-review" :account_id "a1" :dispute_id dispute-id})
+          [reject-status reject-res] (post-json service "/v1/reject-dispute"
+                                                {:event_id "e-reject" :account_id "a1"
+                                                 :dispute_id dispute-id})]
+      (is (= 200 reject-status))
+      (is (= "rejected" (:outcome reject-res))))))
+
+(deftest close-statement-http
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (post-json service "/v1/apply-auth"
+               {:event_id "e-auth" :account_id "a1" :card_id "card-1"
+                :amount 1000 :currency "BRL" :merchant_name "Shop" :auth_id "e-auth"})
+    (post-json service "/v1/apply-clear"
+               {:event_id "e-clear" :account_id "a1" :card_id "card-1"
+                :auth_id "e-auth" :amount 1000 :currency "BRL"})
+    (let [[close-status close-res] (post-json service "/v1/close-statement"
+                                              {:event_id "e-close" :account_id "a1"})
+          statement-id (get-in close-res [:statement :statement_id])
+          [list-status list-res] (get-json service "/v1/internal/accounts/a1/statements")
+          [get-status get-res] (get-json service (str "/v1/internal/accounts/a1/statements/" statement-id))]
+      (is (= 200 close-status))
+      (is (= "closed" (:outcome close-res)))
+      (is (= 1000 (get-in close-res [:statement :total_due])))
+      (is (= 200 list-status))
+      (is (= 1 (count (:statements list-res))))
+      (is (= 200 get-status))
+      (is (= statement-id (:statement_id get-res))))))

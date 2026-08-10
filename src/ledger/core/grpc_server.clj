@@ -120,6 +120,90 @@
            :auth_id auth-id}
     reason (assoc :reason (csk/->snake_case_string reason))))
 
+(defn- header-value
+  [headers k]
+  (when headers
+    (get headers k)))
+
+(defn- with-idempotency-key
+  [req headers]
+  (if (:event-id req)
+    req
+    (if-let [k (header-value headers "idempotency-key")]
+      (assoc req :event-id k)
+      req)))
+
+(defn- record-payment-request->domain
+  [{:keys [event-id account-id card-id amount currency]}]
+  {:event-id event-id
+   :account-id account-id
+   :card-id card-id
+   :amount amount
+   :currency currency})
+
+(defn- payment-result->response
+  [{:keys [outcome reason]}]
+  (cond-> {:outcome (name outcome)}
+    reason (assoc :reason (csk/->snake_case_string reason))))
+
+(defn- open-dispute-request->domain
+  [{:keys [event-id account-id card-id clear-id dispute-id]}]
+  (cond-> {:event-id event-id
+           :account-id account-id
+           :card-id card-id
+           :clear-id clear-id}
+    dispute-id (assoc :dispute-id dispute-id)))
+
+(defn- dispute-action-request->domain
+  [{:keys [event-id account-id dispute-id]}]
+  {:event-id event-id
+   :account-id account-id
+   :dispute-id dispute-id})
+
+(defn- dispute-result->response
+  [{:keys [outcome dispute-id reason]}]
+  (cond-> {:outcome (name outcome)
+           :dispute_id dispute-id}
+    reason (assoc :reason (csk/->snake_case_string reason))))
+
+(defn- close-statement-request->domain
+  [{:keys [event-id account-id statement-id]}]
+  (cond-> {:event-id event-id
+           :account-id account-id}
+    statement-id (assoc :statement-id statement-id)))
+
+(defn- statement-line->response
+  [{:keys [fact-type amount event-id card-id auth-id clear-id]}]
+  (cond-> {:fact_type (csk/->snake_case_string fact-type)
+           :amount amount
+           :event_id event-id}
+    card-id (assoc :card_id card-id)
+    auth-id (assoc :auth_id auth-id)
+    clear-id (assoc :clear_id clear-id)))
+
+(defn- statement->response
+  [{:keys [statement-id account-id status lines total-due]}]
+  {:statement_id statement-id
+   :account_id account-id
+   :status (name status)
+   :lines (mapv statement-line->response lines)
+   :total_due total-due})
+
+(defn- close-statement-result->response
+  [{:keys [outcome statement]}]
+  (cond-> {:outcome (name outcome)}
+    statement (assoc :statement (statement->response statement))))
+
+(defn- dispute->response
+  [{:keys [dispute-id account-id card-id clear-id auth-id amount status]}]
+  (cond-> {:dispute_id dispute-id
+           :status (name status)}
+    account-id (assoc :account_id account-id)
+    card-id (assoc :card_id card-id)
+    clear-id (assoc :clear_id clear-id)
+    auth-id (assoc :auth_id auth-id)
+    amount (assoc :amount amount)))
+
 (defn- parse-query-params
   [query-string]
   (when query-string
@@ -228,12 +312,40 @@
         (json-response 200 (transaction->response tx))
         (not-found-response)))
 
+    (re-matches #"^/v1/internal/accounts/[^/]+/statements$" uri)
+    (let [account-id (nth (str/split uri #"/") 4)]
+      (if-let [statements (svc/list-statements service account-id)]
+        (json-response 200 {:statements (mapv statement->response statements)})
+        (not-found-response)))
+
+    (re-matches #"^/v1/internal/accounts/[^/]+/statements/[^/]+$" uri)
+    (let [parts (str/split uri #"/")
+          account-id (nth parts 4)
+          statement-id (nth parts 6)]
+      (if-let [statement (svc/get-statement service account-id statement-id)]
+        (json-response 200 (statement->response statement))
+        (not-found-response)))
+
+    (re-matches #"^/v1/internal/accounts/[^/]+/disputes$" uri)
+    (let [account-id (nth (str/split uri #"/") 4)]
+      (if-let [disputes (svc/list-disputes service account-id)]
+        (json-response 200 {:disputes (mapv dispute->response disputes)})
+        (not-found-response)))
+
+    (re-matches #"^/v1/internal/accounts/[^/]+/disputes/[^/]+$" uri)
+    (let [parts (str/split uri #"/")
+          account-id (nth parts 4)
+          dispute-id (nth parts 6)]
+      (if-let [dispute (svc/get-dispute service account-id dispute-id)]
+        (json-response 200 (dispute->response dispute))
+        (not-found-response)))
+
     :else
     (not-found-response)))
 
 (defn make-handler
   [service]
-  (fn [{:keys [uri request-method body query-string]}]
+  (fn [{:keys [uri request-method body query-string headers]}]
     (try
       (case request-method
         :get (dispatch-get service uri query-string)
@@ -262,6 +374,36 @@
         (let [req (parse-body body)
               result (svc/apply-expire! service (apply-expire-request->domain req))]
           (json-response 200 (expire-result->response result)))
+
+        [:post "/v1/record-payment"]
+        (let [req (with-idempotency-key (parse-body body) headers)
+              result (svc/record-payment! service (record-payment-request->domain req))]
+          (json-response 200 (payment-result->response result)))
+
+        [:post "/v1/open-dispute"]
+        (let [req (with-idempotency-key (parse-body body) headers)
+              result (svc/open-dispute! service (open-dispute-request->domain req))]
+          (json-response 200 (dispute-result->response result)))
+
+        [:post "/v1/start-dispute-review"]
+        (let [req (with-idempotency-key (parse-body body) headers)
+              result (svc/start-dispute-review! service (dispute-action-request->domain req))]
+          (json-response 200 (dispute-result->response result)))
+
+        [:post "/v1/accept-dispute"]
+        (let [req (with-idempotency-key (parse-body body) headers)
+              result (svc/accept-dispute! service (dispute-action-request->domain req))]
+          (json-response 200 (dispute-result->response result)))
+
+        [:post "/v1/reject-dispute"]
+        (let [req (with-idempotency-key (parse-body body) headers)
+              result (svc/reject-dispute! service (dispute-action-request->domain req))]
+          (json-response 200 (dispute-result->response result)))
+
+        [:post "/v1/close-statement"]
+        (let [req (with-idempotency-key (parse-body body) headers)
+              result (svc/close-statement! service (close-statement-request->domain req))]
+          (json-response 200 (close-statement-result->response result)))
 
         (json-response 404 {:error "not found"})))
       (catch clojure.lang.ExceptionInfo e
