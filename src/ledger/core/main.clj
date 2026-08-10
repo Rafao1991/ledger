@@ -1,11 +1,13 @@
 (ns ledger.core.main
   (:require [ledger.core.grpc-server :as server]
             [ledger.core.service :as svc]
-            [ledger.store.datomic :as datomic])
+            [ledger.store.datomic :as datomic]
+            [ledger.telemetry :as tel])
   (:gen-class))
 
 (defn -main
   [& _]
+  (tel/current)
   (let [uri (or (System/getenv "LEDGER_DATOMIC_URI") "datomic:mem://ledger-core")
         store (datomic/connect! {:uri uri})
         service (svc/create-service store)
