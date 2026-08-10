@@ -1,4 +1,4 @@
-.PHONY: test run-core run-worker run-sim compose-up compose-down
+.PHONY: test run-core run-worker run-sim run-gateway compose-up compose-down
 
 test:
 	clojure -X:test
@@ -17,3 +17,6 @@ run-worker:
 
 run-sim:
 	clojure -M:simulator
+
+run-gateway:
+	clojure -M:gateway

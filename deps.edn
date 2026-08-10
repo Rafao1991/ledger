@@ -20,4 +20,5 @@
          :exec-fn cognitect.test-runner.api/test}
   :core {:main-opts ["-m" "ledger.core.main"]}
   :worker {:main-opts ["-m" "ledger.worker.main"]}
-  :simulator {:main-opts ["-m" "ledger.simulator.main"]}}}
+  :simulator {:main-opts ["-m" "ledger.simulator.main"]}
+  :gateway {:main-opts ["-m" "ledger.gateway.main"]}}}
