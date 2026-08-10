@@ -1,6 +1,7 @@
 (ns ledger.worker.auth-consumer
   (:require [clojure.data.json :as json]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [ledger.telemetry :as tel])
   (:import (org.apache.kafka.clients.consumer ConsumerConfig ConsumerRecords KafkaConsumer OffsetAndMetadata)
            (org.apache.kafka.common TopicPartition)
            (org.apache.kafka.common.serialization StringDeserializer)))
@@ -199,38 +200,53 @@
 (defn process-record!
   [core-url record]
   (let [topic (.topic record)
-        path (get topic->path topic)]
-    (if (nil? path)
-      (do (println (str "Unknown topic offset=" (.offset record) " topic=" topic))
-          false)
-      (try
-        (let [domain (parse-message-by-topic topic (.value record))
-              {:keys [status body error]} (post-apply! core-url topic domain)
-              label (subs path 4)]
-          (cond
-            error
-            (do (println (str label " connection error event=" (:event-id domain)
-                              ": " (.getMessage error)))
-                false)
+        telemetry (tel/current)
+        attrs {:messaging.destination topic :topic topic}
+        span (tel/start-span! telemetry "ledger.worker.process" attrs)
+        t0 (System/nanoTime)]
+    (try
+      (let [path (get topic->path topic)
+            ok? (if (nil? path)
+                  (do (println (str "Unknown topic offset=" (.offset record) " topic=" topic))
+                      false)
+                  (try
+                    (let [domain (parse-message-by-topic topic (.value record))
+                          {:keys [status body error]} (post-apply! core-url topic domain)
+                          label (subs path 4)]
+                      (cond
+                        error
+                        (do (println (str label " connection error event=" (:event-id domain)
+                                          ": " (.getMessage error)))
+                            false)
 
-            (success-response? topic status body)
-            (do (println (str label " ok event=" (:event-id domain)
-                              " outcome=" (:outcome body)))
-                true)
+                        (success-response? topic status body)
+                        (do (println (str label " ok event=" (:event-id domain)
+                                          " outcome=" (:outcome body)))
+                            true)
 
-            (and status (>= status 500))
-            (do (println (str label " server error event=" (:event-id domain)
-                              " status=" status))
-                false)
+                        (and status (>= status 500))
+                        (do (println (str label " server error event=" (:event-id domain)
+                                          " status=" status))
+                            false)
 
-            :else
-            (do (println (str label " unexpected response event=" (:event-id domain)
-                              " status=" status " body=" body))
-                false)))
-        (catch Exception e
-          (println (str "Parse error topic=" topic " offset=" (.offset record)
-                        ": " (.getMessage e)))
-          false)))))
+                        :else
+                        (do (println (str label " unexpected response event=" (:event-id domain)
+                                          " status=" status " body=" body))
+                            false)))
+                    (catch Exception e
+                      (println (str "Parse error topic=" topic " offset=" (.offset record)
+                                    ": " (.getMessage e)))
+                      false)))]
+        (tel/end-span! telemetry span
+                       (merge attrs {:status (if ok? :ok :error)
+                                     :outcome (if ok? "success" "failure")}))
+        (when ok?
+          (tel/set-gauge! telemetry "ledger_consumer_lag" 0.0 {:topic topic}))
+        ok?)
+      (finally
+        (tel/record-duration-ms! telemetry "ledger_worker_process_duration_seconds"
+                                 (/ (double (- (System/nanoTime) t0)) 1e6)
+                                 attrs)))))
 
 (defn process-batch!
   "Process records in order; commit each success; stop at first failure."

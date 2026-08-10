@@ -1,5 +1,7 @@
 (ns ledger.worker.auth-consumer-test
   (:require [clojure.test :refer [deftest is testing]]
+            [ledger.telemetry :as tel]
+            [ledger.telemetry.atom-store :as atom-store]
             [ledger.worker.auth-consumer :as c])
   (:import (org.apache.kafka.clients.consumer ConsumerRecord)))
 
@@ -102,3 +104,23 @@
 (deftest process-record-declines-on-poison-parse
   (let [record (ConsumerRecord. "ledger.auth.requested" 0 42 "key" "not-json{{{")]
     (is (false? (c/process-record! "http://localhost:9999" record)))))
+
+(deftest process-record-emits-telemetry
+  (let [tel-store (atom-store/create)
+        record (ConsumerRecord. "ledger.auth.requested" 0 42 "key"
+                                "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\"}")]
+    (try
+      (tel/set-current! tel-store)
+      (with-redefs [c/post-apply! (fn [_ _ _] {:status 200 :body {:outcome "authorized"}})]
+        (is (true? (c/process-record! "http://localhost:9999" record)))
+        (let [span (first (atom-store/spans tel-store))
+              duration (first (atom-store/durations tel-store))]
+          (is (= "ledger.worker.process" (:name span)))
+          (is (= "ledger.auth.requested" (:messaging.destination (:start-attrs span))))
+          (is (= "success" (:outcome (:end-attrs span))))
+          (is (= "ledger_worker_process_duration_seconds" (:name duration)))
+          (is (= "ledger.auth.requested" (:topic (:attrs duration))))
+          (is (= 0.0 (get-in (atom-store/gauges tel-store)
+                              ["ledger_consumer_lag" {:topic "ledger.auth.requested"}])))))
+      (finally
+        (tel/reset-current!)))))
