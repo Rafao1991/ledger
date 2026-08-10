@@ -74,6 +74,86 @@
   (when payload
     (edn/read-string payload)))
 
+(defn- auth-status [all-facts auth-id]
+  (let [auth-facts (filter #(= auth-id (:auth-id %)) all-facts)
+        cleared-fact (some #(when (= :cleared (:fact-type %)) %) auth-facts)]
+    (cond
+      (and cleared-fact
+           (some #(and (= :settled (:fact-type %))
+                       (= (:clear-id cleared-fact) (:clear-id %)))
+                 all-facts))
+      :settled
+
+      (some #(= :declined (:fact-type %)) auth-facts) :declined
+      (some #(= :expired (:fact-type %)) auth-facts) :expired
+      (some #(= :voided (:fact-type %)) auth-facts) :voided
+      (some #(= :cleared (:fact-type %)) auth-facts) :cleared
+      (some #(= :authorized (:fact-type %)) auth-facts) :authorized
+      :else nil)))
+
+(defn- auth-ids-newest-first [facts]
+  (->> facts
+       (reduce (fn [acc f]
+                 (let [aid (:auth-id f)]
+                   (if (and aid (not (contains? (set acc) aid)))
+                     (conj acc aid)
+                     acc)))
+               [])
+       reverse))
+
+(defn- page-coll [coll {:keys [limit offset]}]
+  (cond->> coll
+    offset (drop offset)
+    limit (take limit)))
+
+(defn- facts-tied-to-auth [facts auth-id]
+  (let [clear-id (:clear-id (some #(when (and (= auth-id (:auth-id %))
+                                               (= :cleared (:fact-type %)))
+                                    %)
+                                  facts))]
+    (filter (fn [f]
+              (or (= auth-id (:auth-id f))
+                  (and clear-id
+                       (= clear-id (:clear-id f))
+                       (= :settled (:fact-type f)))))
+            facts)))
+
+(defn- card-ids-for-account [db account-id]
+  (->> (d/q '[:find ?card-id
+              :in $ ?account-id
+              :where
+              [?a :account/id ?account-id]
+              [?c :card/account ?a]
+              [?c :card/id ?card-id]]
+            db account-id)
+       (map first)
+       vec))
+
+(defn- facts-for-cards-by-tx [db card-ids]
+  (->> card-ids
+       (mapcat
+        (fn [card-id]
+          (d/q '[:find (pull ?e [*])
+                 :in $ ?card-id
+                 :where
+                 [?c :card/id ?card-id]
+                 [?e :fact/card ?c]]
+               db card-id)))
+       (map first)
+       (sort-by :db/id)
+       (map entity->fact)))
+
+(defn- card-facts-by-tx [db card-id]
+  (->> (d/q '[:find (pull ?e [*])
+              :in $ ?card-id
+              :where
+              [?c :card/id ?card-id]
+              [?e :fact/card ?c]]
+            db card-id)
+       (map first)
+       (sort-by :db/id)
+       (map entity->fact)))
+
 (defn- make-store [conn]
   (reify p/FactStore
     (seed-customer! [_ {:keys [customer-id account-id billing-day cards]}]
@@ -194,10 +274,41 @@
     (append-auth-result! [this payload]
       (p/append-result! this payload))
 
-    (list-cards-by-account [_ _account-id] [])
-    (list-account-ids-for-customer [_ _customer-id] [])
-    (list-auth-ids-for-account [_ _account-id _opts] [])
-    (facts-for-auth [_ _card-id _auth-id] [])))
+    (list-cards-by-account [_ account-id]
+      (->> (d/q '[:find (pull ?c [* {:card/account [:account/id]}])
+                  :in $ ?account-id
+                  :where
+                  [?a :account/id ?account-id]
+                  [?c :card/account ?a]]
+                (d/db conn) account-id)
+           (map first)
+           (map entity->card)
+           vec))
+
+    (list-account-ids-for-customer [_ customer-id]
+      (vec
+       (d/q '[:find [?account-id ...]
+             :in $ ?customer-id
+             :where
+             [?a :account/id ?account-id]
+             [?a :account/customer-id ?customer-id]]
+           (d/db conn) customer-id)))
+
+    (list-auth-ids-for-account [_ account-id {:keys [card-id status limit offset]}]
+      (let [db (d/db conn)
+            card-ids (if card-id
+                       [card-id]
+                       (card-ids-for-account db account-id))
+            all-facts (facts-for-cards-by-tx db card-ids)
+            auth-ids (->> (auth-ids-newest-first all-facts)
+                          (filter (fn [aid]
+                                    (or (nil? status)
+                                        (= status (auth-status all-facts aid)))))
+                          (#(page-coll % {:limit limit :offset offset})))]
+        (vec auth-ids)))
+
+    (facts-for-auth [_ card-id auth-id]
+      (vec (facts-tied-to-auth (card-facts-by-tx (d/db conn) card-id) auth-id)))))
 
 (defn connect-mem [uri]
   (let [conn (d/connect uri)]

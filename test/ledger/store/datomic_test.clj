@@ -5,6 +5,7 @@
             [ledger.domain.auth :as auth]
             [ledger.domain.clear :as clear]
             [ledger.domain.settle :as settle]
+            [ledger.domain.projections :as proj]
             [datomic.api :as d]))
 
 (defn- fresh-store [uri-suffix]
@@ -77,3 +78,55 @@
     (is (= r1 r2))
     (is (= 0 (:held card)))
     (is (= 1000 (:open-balance card)))))
+
+(deftest datomic-list-cards-by-account-with-available
+  (let [store (seed-store (fresh-store "04"))
+        _ (p/append-result! store {:event-id "e-auth" :account-id "acc-1" :card-id "card-1"
+                                    :result (auth/decide-auth (auth-ctx store "e-auth"))})
+        cards (p/list-cards-by-account store "acc-1")
+        card (first cards)
+        facts (p/card-facts store "card-1")]
+    (is (= 1 (count cards)))
+    (is (= "card-1" (:card-id card)))
+    (is (= 1000 (:held card)))
+    (is (= 0 (:open-balance card)))
+    (is (= 4000 (proj/available (:credit-limit card) facts)))))
+
+(deftest datomic-list-account-ids-for-customer
+  (let [store (seed-store (fresh-store "05"))]
+    (is (= ["acc-1"] (p/list-account-ids-for-customer store "cust-1")))
+    (is (= [] (p/list-account-ids-for-customer store "unknown")))))
+
+(deftest datomic-list-auth-ids-for-account
+  (let [store (seed-store (fresh-store "06"))
+        _ (p/append-result! store {:event-id "e-auth-1" :account-id "acc-1" :card-id "card-1"
+                                    :result (auth/decide-auth (auth-ctx store "e-auth-1"))})
+        _ (p/append-result! store {:event-id "e-auth-2" :account-id "acc-1" :card-id "card-1"
+                                    :result (auth/decide-auth (assoc (auth-ctx store "e-auth-2")
+                                                                     :amount 500))})]
+    (is (= ["e-auth-2" "e-auth-1"] (p/list-auth-ids-for-account store "acc-1" {})))
+    (is (= ["e-auth-2" "e-auth-1"]
+           (p/list-auth-ids-for-account store "acc-1" {:card-id "card-1"})))
+    (is (= ["e-auth-2"] (p/list-auth-ids-for-account store "acc-1" {:limit 1 :offset 0})))
+    (is (= ["e-auth-1"] (p/list-auth-ids-for-account store "acc-1" {:limit 1 :offset 1})))
+    (is (= ["e-auth-2" "e-auth-1"]
+           (p/list-auth-ids-for-account store "acc-1" {:status :authorized})))))
+
+(deftest datomic-facts-for-auth-timeline
+  (let [store (seed-store (fresh-store "07"))
+        _ (p/append-result! store {:event-id "e-auth" :account-id "acc-1" :card-id "card-1"
+                                    :result (auth/decide-auth (auth-ctx store "e-auth"))})
+        open-auth (p/find-open-auth store "card-1" "e-auth")
+        clear-result (clear/decide-clear
+                      {:event-id "e-clear" :auth-id "e-auth" :account-id "acc-1" :card-id "card-1"
+                       :amount 1000 :currency "BRL" :prior-event-result nil :open-auth open-auth})
+        _ (p/append-result! store {:event-id "e-clear" :account-id "acc-1" :card-id "card-1" :result clear-result})
+        cleared (p/find-clear store "card-1" "e-clear")
+        settle-result (settle/decide-settle
+                       {:event-id "e-settle" :clear-id "e-clear" :prior-event-result nil
+                        :clear-fact cleared :already-settled? false})
+        _ (p/append-result! store {:event-id "e-settle" :account-id "acc-1" :card-id "card-1" :result settle-result})
+        facts (p/facts-for-auth store "card-1" "e-auth")
+        types (map :fact-type facts)]
+    (is (= [:authorized :cleared :settled] types))
+    (is (= :cleared (get-in (nth facts 0) [:status])))))
