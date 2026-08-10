@@ -28,6 +28,21 @@
                               :account_id account-id
                               :roles ["customer"]})))
 
+(defn- ops-auth
+  []
+  (str "Bearer " (sign-token {:sub "ops-1"
+                              :roles ["ops"]})))
+
+(defn- post-json
+  [handler uri & {:keys [authorization query-string body]}]
+  (let [{:keys [status body]} (handler {:request-method :post
+                                        :uri uri
+                                        :query-string query-string
+                                        :headers (cond-> {}
+                                                   authorization (assoc "authorization" authorization))
+                                        :body (json/write-str (or body {}))})]
+    [status (when body (json/read-str body :key-fn keyword))]))
+
 (deftest get-me-proxies-core
   (rate-limit/reset-buckets!)
   (with-redefs [auth/jwt-secret (constantly test-secret)
@@ -95,6 +110,110 @@
                                     :headers {"authorization" (customer-auth "acc-1")}
                                     :body "{}"})]
       (is (= 404 status)))))
+
+(deftest post-close-statement-not-mounted
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)]
+    (let [handler (handlers/make-handler)
+          [status] (post-json handler "/v1/close-statement" :authorization (ops-auth))]
+      (is (= 404 status)))))
+
+(deftest post-payment-customer-forwards-idempotency-key
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/record-payment (fn [account-id body idempotency-key]
+                                      {:status 200
+                                       :body {:outcome "paid"
+                                              :account_id account-id
+                                              :card_id (:card-id body)
+                                              :idempotency_key idempotency-key}})]
+    (let [handler (handlers/make-handler)
+          {:keys [status body]} (handler {:request-method :post
+                                          :uri "/v1/payments"
+                                          :headers {"authorization" (customer-auth "acc-1")
+                                                    "idempotency-key" "idem-1"}
+                                          :body (json/write-str {:card_id "card-1" :amount 100})})
+          parsed (json/read-str body :key-fn keyword)]
+      (is (= 200 status))
+      (is (= "paid" (:outcome parsed)))
+      (is (= "acc-1" (:account_id parsed)))
+      (is (= "idem-1" (:idempotency_key parsed))))))
+
+(deftest post-dispute-open-customer
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/open-dispute (fn [account-id body idempotency-key]
+                                    {:status 200
+                                     :body {:outcome "opened"
+                                            :dispute_id "d1"
+                                            :account_id account-id
+                                            :clear_id (:clear-id body)}})]
+    (let [handler (handlers/make-handler)
+          [status body] (post-json handler "/v1/disputes"
+                                   :authorization (customer-auth "acc-1")
+                                   :body {:card_id "card-1" :clear_id "clr-1"})]
+      (is (= 200 status))
+      (is (= "opened" (:outcome body)))
+      (is (= "d1" (:dispute_id body))))))
+
+(deftest post-dispute-review-requires-ops
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)]
+    (let [handler (handlers/make-handler)
+          [status body] (post-json handler "/v1/disputes/d1/review"
+                                   :authorization (customer-auth "acc-1")
+                                   :query-string "account_id=acc-1")]
+      (is (= 403 status))
+      (is (= "ops role required" (:error body))))))
+
+(deftest post-dispute-accept-ops-forwards-idempotency
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/accept-dispute (fn [account-id dispute-id idempotency-key]
+                                      {:status 200
+                                       :body {:outcome "accepted"
+                                              :dispute_id dispute-id
+                                              :account_id account-id
+                                              :idempotency_key idempotency-key}})]
+    (let [handler (handlers/make-handler)
+          {:keys [status body]} (handler {:request-method :post
+                                          :uri "/v1/disputes/d1/accept"
+                                          :query-string "account_id=acc-9"
+                                          :headers {"authorization" (ops-auth)
+                                                    "idempotency-key" "idem-9"}
+                                          :body "{}"})
+          parsed (json/read-str body :key-fn keyword)]
+      (is (= 200 status))
+      (is (= "accepted" (:outcome parsed)))
+      (is (= "d1" (:dispute_id parsed)))
+      (is (= "acc-9" (:account_id parsed)))
+      (is (= "idem-9" (:idempotency_key parsed))))))
+
+(deftest get-statements-customer
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/list-statements (fn [account-id]
+                                       {:status 200
+                                        :body {:statements [{:statement_id "s1"
+                                                             :account_id account-id}]}})]
+    (let [handler (handlers/make-handler)
+          [status body] (get-json handler "/v1/statements"
+                                  :authorization (customer-auth "acc-1"))]
+      (is (= 200 status))
+      (is (= "s1" (:statement_id (first (:statements body))))))))
+
+(deftest get-disputes-by-id
+  (rate-limit/reset-buckets!)
+  (with-redefs [auth/jwt-secret (constantly test-secret)
+                core/get-dispute (fn [account-id dispute-id]
+                                   {:status 200
+                                    :body {:dispute_id dispute-id
+                                           :account_id account-id}})]
+    (let [handler (handlers/make-handler)
+          [status body] (get-json handler "/v1/disputes/d1"
+                                  :authorization (customer-auth "acc-1"))]
+      (is (= 200 status))
+      (is (= "d1" (:dispute_id body))))))
 
 (deftest rate-limit-returns-429
   (with-redefs [auth/jwt-secret (constantly test-secret)

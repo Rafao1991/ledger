@@ -39,7 +39,7 @@
     thunk))
 
 (defn- http-request
-  [port method path & {:keys [body authorization query-string]}]
+  [port method path & {:keys [body authorization query-string idempotency-key]}]
   (let [url (str "http://127.0.0.1:" port path
                  (when query-string (str "?" query-string)))
         client (.build (HttpClient/newBuilder))
@@ -47,9 +47,10 @@
                     (.uri (URI/create url))
                     (.timeout (Duration/ofSeconds 10))
                     (.header "Content-Type" "application/json")
-                    (cond-> authorization (.header "Authorization" authorization)))
-        req (if body
-              (.POST builder (HttpRequest$BodyPublishers/ofString (json/write-str body)))
+                    (cond-> authorization (.header "Authorization" authorization))
+                    (cond-> idempotency-key (.header "Idempotency-Key" idempotency-key)))
+        req (if (= method :post)
+              (.POST builder (HttpRequest$BodyPublishers/ofString (json/write-str (or body {}))))
               (.GET builder))
         response (.send client (.build req) (HttpResponse$BodyHandlers/ofString))]
     {:status (.statusCode response)
@@ -81,6 +82,20 @@
    :currency "BRL"
    :merchant_name "Gateway Integration Shop"
    :auth_id auth-id})
+
+(defn- clear-payload [event-id auth-id]
+  {:event_id event-id
+   :account_id "a1"
+   :card_id "card-1"
+   :auth_id auth-id
+   :amount 1500
+   :currency "BRL"})
+
+(defn- ops-token []
+  (str "Bearer " (mint/mint-token :secret test-jwt-secret
+                                  :sub "ops-1"
+                                  :account-id "a1"
+                                  :roles "ops")))
 
 (deftest gateway-core-read-integration
   (rate-limit/reset-buckets!)
@@ -123,6 +138,78 @@
                   (is (= 200 (:status tx-r)))
                   (is (= auth-id (:auth_id (:body tx-r))))
                   (is (= "authorized" (:status (:body tx-r))))))
+
+              (testing "payment + dispute accept + statement list after Core close"
+                (let [clear-id "e-gw-it-clear-1"
+                      customer (bearer-token "a1")
+                      ops (ops-token)]
+                  (is (= "cleared"
+                         (:outcome (:body (http-request core-port :post "/v1/apply-clear"
+                                                        :body (clear-payload clear-id auth-id))))))
+
+                  (testing "customer records a payment"
+                    (let [{:keys [status body]}
+                          (http-request gw-port :post "/v1/payments"
+                                       :authorization customer
+                                       :idempotency-key "e-gw-it-pay-1"
+                                       :body {:card_id "card-1" :amount 200})]
+                      (is (= 200 status))
+                      (is (= "paid" (:outcome body)))))
+
+                  (testing "customer opens a dispute on the clear"
+                    (let [{:keys [status body]}
+                          (http-request gw-port :post "/v1/disputes"
+                                       :authorization customer
+                                       :idempotency-key "e-gw-it-dispute-open-1"
+                                       :body {:card_id "card-1" :clear_id clear-id})]
+                      (is (= 200 status))
+                      (is (= "opened" (:outcome body)))
+                      (let [dispute-id (:dispute_id body)]
+
+                        (testing "customer cannot review the dispute"
+                          (let [{:keys [status body]}
+                                (http-request gw-port :post (str "/v1/disputes/" dispute-id "/review")
+                                             :authorization customer
+                                             :idempotency-key "e-gw-it-dispute-review-forbidden")]
+                            (is (= 403 status))
+                            (is (= "ops role required" (:error body)))))
+
+                        (testing "ops moves dispute to review then accepts it"
+                          (let [review-r (http-request gw-port :post (str "/v1/disputes/" dispute-id "/review")
+                                                       :authorization ops
+                                                       :query-string "account_id=a1"
+                                                       :idempotency-key "e-gw-it-dispute-review-1")
+                                accept-r (http-request gw-port :post (str "/v1/disputes/" dispute-id "/accept")
+                                                       :authorization ops
+                                                       :query-string "account_id=a1"
+                                                       :idempotency-key "e-gw-it-dispute-accept-1")]
+                            (is (= 200 (:status review-r)))
+                            (is (= "under-review" (:outcome (:body review-r))))
+                            (is (= 200 (:status accept-r)))
+                            (is (= "accepted" (:outcome (:body accept-r))))))
+
+                        (testing "customer can read the accepted dispute"
+                          (let [{:keys [status body]}
+                                (http-request gw-port :get (str "/v1/disputes/" dispute-id)
+                                             :authorization customer)]
+                            (is (= 200 status))
+                            (is (= "accepted" (:status body))))))))
+
+                  (testing "close statement on Core (no public route) then list via Gateway"
+                    (is (= "closed"
+                           (:outcome (:body (http-request core-port :post "/v1/close-statement"
+                                                          :body {:event_id "e-gw-it-close-1"
+                                                                 :account_id "a1"})))))
+
+                    (let [close-attempt (http-request gw-port :post "/v1/close-statement"
+                                                       :authorization customer
+                                                       :body {})]
+                      (is (= 404 (:status close-attempt))))
+
+                    (let [{:keys [status body]}
+                          (http-request gw-port :get "/v1/statements" :authorization customer)]
+                      (is (= 200 status))
+                      (is (= 1 (count (:statements body))))))))
               (finally
                 (stop-gw :timeout 100))))))
       (finally

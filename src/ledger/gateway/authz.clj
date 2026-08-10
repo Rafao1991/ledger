@@ -24,6 +24,13 @@
       account-id
       (forbidden! "ops requires account_id query param or claim")))
 
+(defn require-ops!
+  "Throws ex-info {:status 403 :type :forbidden} unless claims include the ops role."
+  [{:keys [roles]}]
+  (when-not (contains? roles :ops)
+    (forbidden! "ops role required"))
+  nil)
+
 (defn resolve-account-id
   "Resolve effective account-id from JWT claims and optional query param.
 

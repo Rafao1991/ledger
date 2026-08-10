@@ -52,3 +52,14 @@
     (catch clojure.lang.ExceptionInfo e
       (is (= 403 (:status (ex-data e))))
       (is (= :forbidden (:type (ex-data e)))))))
+
+(deftest require-ops-passes-for-ops-role
+  (is (nil? (authz/require-ops! (ops-claims)))))
+
+(deftest require-ops-forbidden-for-customer-role
+  (try
+    (authz/require-ops! (customer-claims "acc-1"))
+    (is false "expected forbidden")
+    (catch clojure.lang.ExceptionInfo e
+      (is (= 403 (:status (ex-data e))))
+      (is (= :forbidden (:type (ex-data e)))))))

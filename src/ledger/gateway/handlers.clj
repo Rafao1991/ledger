@@ -40,6 +40,21 @@
   [{:keys [status body]}]
   (json-response status (or body {:error "not found"})))
 
+(defn- request-body->string
+  [body]
+  (cond
+    (nil? body) nil
+    (string? body) body
+    (bytes? body) (String. ^bytes body "UTF-8")
+    (instance? java.io.InputStream body) (slurp body :encoding "UTF-8")
+    :else (str body)))
+
+(defn- parse-json-body
+  [body]
+  (let [raw (request-body->string body)]
+    (when (and raw (not (str/blank? raw)))
+      (json/read-str raw :key-fn keyword))))
+
 (defn- dispatch-get
   [claims uri query-string]
   (let [account-id (fn []
@@ -65,18 +80,70 @@
       (let [auth-id (last (str/split uri #"/"))]
         (core-response (core/get-transaction (account-id) auth-id)))
 
+      (= uri "/v1/statements")
+      (core-response (core/list-statements (account-id)))
+
+      (re-matches #"^/v1/statements/[^/]+$" uri)
+      (let [statement-id (last (str/split uri #"/"))]
+        (core-response (core/get-statement (account-id) statement-id)))
+
+      (= uri "/v1/disputes")
+      (core-response (core/list-disputes (account-id)))
+
+      (re-matches #"^/v1/disputes/[^/]+$" uri)
+      (let [dispute-id (last (str/split uri #"/"))]
+        (core-response (core/get-dispute (account-id) dispute-id)))
+
+      :else
+      (error-response 404 "not found"))))
+
+(defn- dispatch-post
+  [claims uri query-string headers body]
+  (let [account-id (fn []
+                     (authz/resolve-account-id claims (query-param query-string "account_id")))
+        idempotency-key (header headers "idempotency-key")
+        parsed (parse-json-body body)]
+    (cond
+      (= uri "/v1/payments")
+      (core-response (core/record-payment (account-id)
+                                          {:card-id (:card_id parsed)
+                                           :amount (:amount parsed)}
+                                          idempotency-key))
+
+      (= uri "/v1/disputes")
+      (core-response (core/open-dispute (account-id)
+                                        {:card-id (:card_id parsed)
+                                         :clear-id (:clear_id parsed)}
+                                        idempotency-key))
+
+      (re-matches #"^/v1/disputes/[^/]+/review$" uri)
+      (let [dispute-id (nth (str/split uri #"/") 3)]
+        (authz/require-ops! claims)
+        (core-response (core/start-dispute-review (account-id) dispute-id idempotency-key)))
+
+      (re-matches #"^/v1/disputes/[^/]+/accept$" uri)
+      (let [dispute-id (nth (str/split uri #"/") 3)]
+        (authz/require-ops! claims)
+        (core-response (core/accept-dispute (account-id) dispute-id idempotency-key)))
+
+      (re-matches #"^/v1/disputes/[^/]+/reject$" uri)
+      (let [dispute-id (nth (str/split uri #"/") 3)]
+        (authz/require-ops! claims)
+        (core-response (core/reject-dispute (account-id) dispute-id idempotency-key)))
+
       :else
       (error-response 404 "not found"))))
 
 (defn make-handler
   []
-  (fn [{:keys [request-method uri query-string headers]}]
+  (fn [{:keys [request-method uri query-string headers body]}]
     (try
-      (if (not= :get request-method)
-        (error-response 404 "not found")
-        (let [claims (auth/authenticate (header headers "authorization"))]
-          (rate-limit/check! (:customer-id claims))
-          (dispatch-get claims uri query-string)))
+      (let [claims (auth/authenticate (header headers "authorization"))]
+        (rate-limit/check! (:customer-id claims))
+        (case request-method
+          :get (dispatch-get claims uri query-string)
+          :post (dispatch-post claims uri query-string headers body)
+          (error-response 404 "not found")))
       (catch clojure.lang.ExceptionInfo e
         (let [{:keys [status type]} (ex-data e)]
           (case type

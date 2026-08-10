@@ -23,6 +23,16 @@
     (-> @(http/get url {:as :text})
         parse-response)))
 
+(defn- http-post
+  [path body & [idempotency-key]]
+  (let [url (str (core-url) path)
+        headers (cond-> {"Content-Type" "application/json"}
+                  idempotency-key (assoc "Idempotency-Key" idempotency-key))]
+    (-> @(http/post url {:as :text
+                         :headers headers
+                         :body (json/write-str body)})
+        parse-response)))
+
 (defn get-me
   [customer-id]
   (http-get (str "/v1/internal/customers/" customer-id)))
@@ -46,3 +56,49 @@
 (defn get-transaction
   [account-id auth-id]
   (http-get (str "/v1/internal/accounts/" account-id "/transactions/" auth-id)))
+
+(defn list-statements
+  [account-id]
+  (http-get (str "/v1/internal/accounts/" account-id "/statements")))
+
+(defn get-statement
+  [account-id statement-id]
+  (http-get (str "/v1/internal/accounts/" account-id "/statements/" statement-id)))
+
+(defn list-disputes
+  [account-id]
+  (http-get (str "/v1/internal/accounts/" account-id "/disputes")))
+
+(defn get-dispute
+  [account-id dispute-id]
+  (http-get (str "/v1/internal/accounts/" account-id "/disputes/" dispute-id)))
+
+(defn record-payment
+  [account-id {:keys [card-id amount]} idempotency-key]
+  (http-post "/v1/record-payment"
+             {:account_id account-id :card_id card-id :amount amount}
+             idempotency-key))
+
+(defn open-dispute
+  [account-id {:keys [card-id clear-id]} idempotency-key]
+  (http-post "/v1/open-dispute"
+             {:account_id account-id :card_id card-id :clear_id clear-id}
+             idempotency-key))
+
+(defn start-dispute-review
+  [account-id dispute-id idempotency-key]
+  (http-post "/v1/start-dispute-review"
+             {:account_id account-id :dispute_id dispute-id}
+             idempotency-key))
+
+(defn accept-dispute
+  [account-id dispute-id idempotency-key]
+  (http-post "/v1/accept-dispute"
+             {:account_id account-id :dispute_id dispute-id}
+             idempotency-key))
+
+(defn reject-dispute
+  [account-id dispute-id idempotency-key]
+  (http-post "/v1/reject-dispute"
+             {:account_id account-id :dispute_id dispute-id}
+             idempotency-key))
