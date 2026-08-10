@@ -121,3 +121,51 @@
     (is (= :card-not-found (:reason r)))
     (is (= (:held before) (:held after)))
     (is (= (:open-balance before) (:open-balance after)))))
+
+(deftest get-customer-me
+  (let [{:keys [service]} (seed-service)]
+    (is (= {:customer-id "c1" :account-id "a1"}
+           (svc/get-customer-me service "c1")))
+    (is (nil? (svc/get-customer-me service "missing")))))
+
+(deftest get-account-view
+  (let [{:keys [service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+        _ (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})
+        view (svc/get-account-view service "a1")]
+    (is (= "a1" (:account-id view)))
+    (is (= "c1" (:customer-id view)))
+    (is (= 5 (:billing-day view)))
+    (is (= :active (:status view)))
+    (is (= 1000 (:total-open-balance view)))
+    (is (nil? (svc/get-account-view service "missing")))))
+
+(deftest card-views
+  (let [{:keys [service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1500 :currency "BRL" :merchant {:name "Shop"}})
+        cards (svc/list-card-views service "a1")
+        card (svc/get-card-view service "a1" "card-1")]
+    (is (= 1 (count cards)))
+    (is (= 1500 (:held (first cards))))
+    (is (= 1500 (:available (first cards))))
+    (is (= (:held card) (:held (first cards))))
+    (is (nil? (svc/get-card-view service "a1" "missing")))
+    (is (nil? (svc/get-card-view service "a2" "card-1")))
+    (is (nil? (svc/list-card-views service "missing")))))
+
+(deftest transaction-reads
+  (let [{:keys [service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+        _ (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})
+        txs (svc/list-transactions service "a1" {})
+        tx (svc/get-transaction service "a1" "e-auth")]
+    (is (= 1 (count txs)))
+    (is (= :cleared (:status (first txs))))
+    (is (= "e-clear" (:clear-id tx)))
+    (is (nil? (svc/get-transaction service "a1" "missing")))
+    (is (nil? (svc/list-transactions service "missing" {})))))

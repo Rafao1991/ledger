@@ -4,6 +4,8 @@
             [ledger.domain.clear :as clear]
             [ledger.domain.settle :as settle]
             [ledger.domain.expire :as expire]
+            [ledger.domain.read :as read]
+            [ledger.domain.projections :as proj]
             [ledger.core.locks :as locks]))
 
 (defn create-service
@@ -128,3 +130,66 @@
               :account-id account-id
               :card-id card-id
               :result decision})))))))
+
+(defn- card->view
+  [st card]
+  (let [facts (store/card-facts st (:card-id card))]
+    {:card-id (:card-id card)
+     :credit-limit (:credit-limit card)
+     :held (:held card)
+     :open-balance (:open-balance card)
+     :available (proj/available (:credit-limit card) facts)
+     :status (:status card)
+     :last4 (:last4 card)
+     :token (:token card)}))
+
+(defn- card-id-for-auth-on-account
+  [st account-id auth-id]
+  (some (fn [card]
+          (when (seq (store/facts-for-auth st (:card-id card) auth-id))
+            (:card-id card)))
+        (store/list-cards-by-account st account-id)))
+
+(defn get-customer-me
+  [service customer-id]
+  (let [st (:store service)
+        account-ids (store/list-account-ids-for-customer st customer-id)]
+    (when (seq account-ids)
+      {:customer-id customer-id
+       :account-id (first account-ids)})))
+
+(defn get-account-view
+  [service account-id]
+  (when-let [account (store/get-account (:store service) account-id)]
+    (let [cards (store/list-cards-by-account (:store service) account-id)
+          total-open-balance (reduce + 0 (map :open-balance cards))]
+      (assoc account :total-open-balance total-open-balance))))
+
+(defn list-card-views
+  [service account-id]
+  (when (store/get-account (:store service) account-id)
+    (mapv #(card->view (:store service) %)
+          (store/list-cards-by-account (:store service) account-id))))
+
+(defn get-card-view
+  [service account-id card-id]
+  (when-let [card (card-valid-for-account? (:store service) card-id account-id)]
+    (card->view (:store service) card)))
+
+(defn list-transactions
+  [service account-id opts]
+  (when (store/get-account (:store service) account-id)
+    (let [st (:store service)
+          auth-ids (store/list-auth-ids-for-account st account-id opts)]
+      (vec (keep (fn [auth-id]
+                   (when-let [card-id (card-id-for-auth-on-account st account-id auth-id)]
+                     (read/build-transaction auth-id
+                                             (store/facts-for-auth st card-id auth-id))))
+                auth-ids)))))
+
+(defn get-transaction
+  [service account-id auth-id]
+  (when (store/get-account (:store service) account-id)
+    (when-let [card-id (card-id-for-auth-on-account (:store service) account-id auth-id)]
+      (read/build-transaction auth-id
+                              (store/facts-for-auth (:store service) card-id auth-id)))))

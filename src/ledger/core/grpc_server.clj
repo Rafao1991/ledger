@@ -1,6 +1,7 @@
 (ns ledger.core.grpc-server
   "HTTP JSON transport mirroring ledger.v1.LedgerCore until protoc stubs exist."
   (:require [clojure.data.json :as json]
+            [clojure.string :as str]
             [camel-snake-kebab.core :as csk]
             [ledger.core.service :as svc]
             [org.httpkit.server :as http]))
@@ -119,11 +120,124 @@
            :auth_id auth-id}
     reason (assoc :reason (csk/->snake_case_string reason))))
 
+(defn- parse-query-params
+  [query-string]
+  (when query-string
+    (->> (str/split query-string #"&")
+         (map #(str/split % #"=" 2))
+         (map (fn [[k v]] [(keyword (csk/->kebab-case k)) v]))
+         (into {}))))
+
+(defn- parse-int-opt
+  [v]
+  (when v (Integer/parseInt v)))
+
+(defn- list-transactions-opts
+  [query-string]
+  (let [{:keys [card-id status limit offset]} (parse-query-params query-string)]
+    (cond-> {}
+      card-id (assoc :card-id card-id)
+      status (assoc :status (keyword status))
+      limit (assoc :limit (parse-int-opt limit))
+      offset (assoc :offset (parse-int-opt offset)))))
+
+(defn- customer-me->response
+  [{:keys [customer-id account-id]}]
+  {:customer_id customer-id
+   :account_id account-id})
+
+(defn- account-view->response
+  [{:keys [account-id customer-id billing-day status total-open-balance]}]
+  {:account_id account-id
+   :customer_id customer-id
+   :billing_day billing-day
+   :status (name status)
+   :total_open_balance total-open-balance})
+
+(defn- card-view->response
+  [{:keys [card-id credit-limit held open-balance available status last4 token]}]
+  {:card_id card-id
+   :credit_limit credit-limit
+   :held held
+   :open_balance open-balance
+   :available available
+   :status (name status)
+   :last4 last4
+   :token token})
+
+(defn- timeline-entry->response
+  [{:keys [type at amount]}]
+  (cond-> {:type (name type)}
+    at (assoc :at at)
+    amount (assoc :amount amount)))
+
+(defn- transaction->response
+  [{:keys [auth-id status amount timeline clear-id settlement-id]}]
+  (cond-> {:auth_id auth-id
+           :status (name status)
+           :amount amount
+           :timeline (mapv timeline-entry->response timeline)}
+    clear-id (assoc :clear_id clear-id)
+    settlement-id (assoc :settlement_id settlement-id)))
+
+(defn- not-found-response
+  []
+  (json-response 404 {:error "not found"}))
+
+(defn- dispatch-get
+  [service uri query-string]
+  (cond
+    (re-matches #"^/v1/internal/customers/[^/]+$" uri)
+    (let [customer-id (last (str/split uri #"/"))]
+      (if-let [me (svc/get-customer-me service customer-id)]
+        (json-response 200 (customer-me->response me))
+        (not-found-response)))
+
+    (re-matches #"^/v1/internal/accounts/[^/]+$" uri)
+    (let [account-id (nth (str/split uri #"/") 4)]
+      (if-let [view (svc/get-account-view service account-id)]
+        (json-response 200 (account-view->response view))
+        (not-found-response)))
+
+    (re-matches #"^/v1/internal/accounts/[^/]+/cards$" uri)
+    (let [account-id (nth (str/split uri #"/") 4)]
+      (if-let [cards (svc/list-card-views service account-id)]
+        (json-response 200 {:cards (mapv card-view->response cards)})
+        (not-found-response)))
+
+    (re-matches #"^/v1/internal/accounts/[^/]+/cards/[^/]+$" uri)
+    (let [parts (str/split uri #"/")
+          account-id (nth parts 4)
+          card-id (nth parts 6)]
+      (if-let [card (svc/get-card-view service account-id card-id)]
+        (json-response 200 (card-view->response card))
+        (not-found-response)))
+
+    (re-matches #"^/v1/internal/accounts/[^/]+/transactions$" uri)
+    (let [account-id (nth (str/split uri #"/") 4)
+          opts (list-transactions-opts query-string)]
+      (if-let [txs (svc/list-transactions service account-id opts)]
+        (json-response 200 {:transactions (mapv transaction->response txs)})
+        (not-found-response)))
+
+    (re-matches #"^/v1/internal/accounts/[^/]+/transactions/[^/]+$" uri)
+    (let [parts (str/split uri #"/")
+          account-id (nth parts 4)
+          auth-id (nth parts 6)]
+      (if-let [tx (svc/get-transaction service account-id auth-id)]
+        (json-response 200 (transaction->response tx))
+        (not-found-response)))
+
+    :else
+    (not-found-response)))
+
 (defn make-handler
   [service]
-  (fn [{:keys [uri request-method body]}]
+  (fn [{:keys [uri request-method body query-string]}]
     (try
-      (case [request-method uri]
+      (case request-method
+        :get (dispatch-get service uri query-string)
+        (case [request-method uri]
         [:post "/v1/seed"]
         (let [req (parse-body body)]
           (svc/seed! service (seed-request->domain req))
@@ -149,7 +263,7 @@
               result (svc/apply-expire! service (apply-expire-request->domain req))]
           (json-response 200 (expire-result->response result)))
 
-        (json-response 404 {:error "not found"}))
+        (json-response 404 {:error "not found"})))
       (catch clojure.lang.ExceptionInfo e
         (if (= :invalid-body (:type (ex-data e)))
           (json-response 400 {:error "invalid request body"})

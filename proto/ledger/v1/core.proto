@@ -9,6 +9,12 @@ service LedgerCore {
   rpc ApplyClear (ApplyClearRequest) returns (ApplyClearResponse);
   rpc ApplySettle (ApplySettleRequest) returns (ApplySettleResponse);
   rpc ApplyExpire (ApplyExpireRequest) returns (ApplyExpireResponse);
+  rpc GetCustomer (GetCustomerRequest) returns (GetCustomerResponse);
+  rpc GetAccount (GetAccountRequest) returns (GetAccountResponse);
+  rpc ListCards (ListCardsRequest) returns (ListCardsResponse);
+  rpc GetCard (GetCardRequest) returns (GetCardResponse);
+  rpc ListTransactions (ListTransactionsRequest) returns (ListTransactionsResponse);
+  rpc GetTransaction (GetTransactionRequest) returns (GetTransactionResponse);
 }
 
 message SeedRequest {
@@ -86,4 +92,89 @@ message ApplyExpireResponse {
   string outcome = 1; // expired | rejected
   string auth_id = 2;
   string reason = 3;
+}
+
+message GetCustomerRequest {
+  string customer_id = 1;
+}
+
+message GetCustomerResponse {
+  string customer_id = 1;
+  string account_id = 2;
+}
+
+message GetAccountRequest {
+  string account_id = 1;
+}
+
+message GetAccountResponse {
+  string account_id = 1;
+  string customer_id = 2;
+  int32 billing_day = 3;
+  string status = 4;
+  int64 total_open_balance = 5;
+}
+
+message CardView {
+  string card_id = 1;
+  int64 credit_limit = 2;
+  int64 held = 3;
+  int64 open_balance = 4;
+  int64 available = 5;
+  string status = 6;
+  string last4 = 7;
+  string token = 8;
+}
+
+message ListCardsRequest {
+  string account_id = 1;
+}
+
+message ListCardsResponse {
+  repeated CardView cards = 1;
+}
+
+message GetCardRequest {
+  string account_id = 1;
+  string card_id = 2;
+}
+
+message GetCardResponse {
+  CardView card = 1;
+}
+
+message TimelineEntry {
+  string type = 1;
+  string at = 2;
+  int64 amount = 3;
+}
+
+message TransactionView {
+  string auth_id = 1;
+  string status = 2;
+  int64 amount = 3;
+  repeated TimelineEntry timeline = 4;
+  string clear_id = 5;
+  string settlement_id = 6;
+}
+
+message ListTransactionsRequest {
+  string account_id = 1;
+  string card_id = 2;
+  string status = 3;
+  int32 limit = 4;
+  int32 offset = 5;
+}
+
+message ListTransactionsResponse {
+  repeated TransactionView transactions = 1;
+}
+
+message GetTransactionRequest {
+  string account_id = 1;
+  string auth_id = 2;
+}
+
+message GetTransactionResponse {
+  TransactionView transaction = 1;
 }

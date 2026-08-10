@@ -12,6 +12,13 @@
                                         :body (json/write-str body)})]
     [status (json/read-str body :key-fn keyword)]))
 
+(defn- get-json [service path & [query-string]]
+  (let [handler (grpc/make-handler service)
+        {:keys [status body]} (handler {:request-method :get
+                                        :uri path
+                                        :query-string query-string})]
+    [status (json/read-str body :key-fn keyword)]))
+
 (deftest seed-and-apply-auth-http
   (let [service (svc/create-service (mem/create-store))]
     (testing "seed"
@@ -187,3 +194,45 @@
       (is (= 200 status))
       (is (= "expired" (:outcome res)))
       (is (= "e-auth-exp" (:auth_id res))))))
+
+(deftest internal-read-http
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (post-json service "/v1/apply-auth"
+               {:event_id "e-auth"
+                :account_id "a1"
+                :card_id "card-1"
+                :amount 1000
+                :currency "BRL"
+                :merchant_name "Shop"
+                :auth_id "e-auth"})
+    (post-json service "/v1/apply-clear"
+               {:event_id "e-clear"
+                :account_id "a1"
+                :card_id "card-1"
+                :auth_id "e-auth"
+                :amount 1000
+                :currency "BRL"})
+    (let [[me-status me] (get-json service "/v1/internal/customers/c1")
+          [acc-status acc] (get-json service "/v1/internal/accounts/a1")
+          [cards-status cards-res] (get-json service "/v1/internal/accounts/a1/cards")
+          [card-status card] (get-json service "/v1/internal/accounts/a1/cards/card-1")
+          [txs-status txs-res] (get-json service "/v1/internal/accounts/a1/transactions")
+          [tx-status tx] (get-json service "/v1/internal/accounts/a1/transactions/e-auth")
+          [miss-status _] (get-json service "/v1/internal/accounts/missing")]
+      (is (= 200 me-status))
+      (is (= {:customer_id "c1" :account_id "a1"} me))
+      (is (= 200 acc-status))
+      (is (= 1000 (:total_open_balance acc)))
+      (is (= 200 cards-status))
+      (is (= 0 (:held (first (:cards cards-res)))))
+      (is (= 2000 (:available (first (:cards cards-res)))))
+      (is (= 200 card-status))
+      (is (= "card-1" (:card_id card)))
+      (is (= 200 txs-status))
+      (is (= "cleared" (:status (first (:transactions txs-res)))))
+      (is (= 200 tx-status))
+      (is (= "e-clear" (:clear_id tx)))
+      (is (= 404 miss-status))
+      (is (= 404 (first (get-json service "/v1/internal/accounts/a1/cards/missing"))))
+      (is (= 404 (first (get-json service "/v1/internal/accounts/a1/transactions/missing")))))))
