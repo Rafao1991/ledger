@@ -1,0 +1,40 @@
+# OTel Collector — Issuer Ledger Plan 05 telemetry stack
+#
+# Ports (host, via docker-compose):
+#   4317 — OTLP gRPC (apps export here)
+#   4318 — OTLP HTTP (optional)
+#   8889 — Prometheus scrape endpoint (internal; Prometheus scrapes collector:8889)
+#
+# Start:
+#   make compose-telemetry-up
+#   # or: docker compose --profile telemetry up -d
+#
+# Jaeger UI: http://localhost:16686
+# Prometheus: http://localhost:9090
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  batch: {}
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  prometheus:
+    endpoint: 0.0.0.0:8889
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/jaeger]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [prometheus]
