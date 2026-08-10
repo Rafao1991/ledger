@@ -244,14 +244,120 @@ curl -s http://localhost:8080/v1/disputes -H "Authorization: Bearer $CUSTOMER_TO
 
 Ops routes require JWT `roles` containing `ops`. Customer token cannot call `/disputes/{id}/review|accept|reject` (403).
 
-## Plan 05 — Telemetry (stub)
+## Plan 05 — Telemetry, SLOs, and scale story
 
-Bring up the local stack, fetch the Java agent, and run services with OTLP export:
+OpenTelemetry traces and metrics from Gateway, Core, and Worker export to a local **Collector → Jaeger + Prometheus** stack. Hybrid instrumentation: optional **Java agent** (HTTP/Kafka auto-instrumentation) plus manual business spans/metrics via `ledger.telemetry`.
+
+`make test` stays **offline** — no live collector required (atom/noop telemetry in tests).
+
+### Telemetry stack
 
 ```bash
-make compose-telemetry-up   # Collector, Jaeger :16686, Prometheus :9090
+make compose-telemetry-up   # Kafka + Collector :4317/:4318, Jaeger :16686, Prometheus :9090
 make fetch-otel-agent       # downloads tools/opentelemetry-javaagent.jar (gitignored)
-make run-core-otel          # or run-worker-otel / run-gateway-otel
 ```
 
-Full SLO table, load scenario (`MODE=load-slo`), and 150M scale narrative — see Plan 05 Task 8 / `plan-05-acceptance`.
+| UI / endpoint | URL |
+| ------------- | --- |
+| Jaeger (traces) | http://localhost:16686 |
+| Prometheus (metrics) | http://localhost:9090 |
+
+Run services with OTLP export (agent + env wired in Makefile):
+
+```bash
+make run-core-otel          # OTEL_SERVICE_NAME=ledger-core
+make run-worker-otel        # OTEL_SERVICE_NAME=ledger-worker
+make run-gateway-otel       # OTEL_SERVICE_NAME=ledger-gateway
+```
+
+**Caution:** `make compose-telemetry-down` runs `docker compose --profile telemetry down -v`, which tears down the **entire** compose project — including **Kafka** — not only the telemetry profile services. Use `compose-up` again before worker/simulator runs.
+
+### E2E with telemetry (example)
+
+Six terminals (or background jobs):
+
+```bash
+make compose-telemetry-up
+make fetch-otel-agent
+make run-core-otel
+make run-worker-otel
+export GATEWAY_JWT_SECRET=dev-secret
+make run-gateway-otel
+./scripts/run-load-slo.sh     # or MODE=load-slo make run-sim
+```
+
+After load: open Jaeger (service `ledger-core` / `ledger-worker` / `ledger-gateway`) and Prometheus → query metrics below.
+
+### Named load scenario (`MODE=load-slo`)
+
+Seeds **N** accounts via Core `/v1/seed`, then publishes **auth → clear → settle** bursts per account. Summary prints `accounts`, `events`, `elapsedMs`.
+
+```bash
+# Quick smoke (default)
+./scripts/run-load-slo.sh
+
+# Heavier laptop run (raise toward 1k–10k for SLO measurement)
+ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh
+
+# Or directly:
+MODE=load-slo ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 make run-sim
+```
+
+| Variable | Default | Purpose |
+| -------- | ------- | ------- |
+| `ACCOUNTS` | `100` | Accounts to seed and drive |
+| `EVENTS_PER_ACCOUNT` | `5` | Lifecycle bursts per account |
+| `AMOUNT` | `100` | Minor units per event |
+| `CLEAR_DELAY_MS` | unset | Optional delay between lifecycle steps |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker |
+| `CORE_URL` | `http://localhost:50051` | Seed target |
+
+### SLO table (honest demo SLA)
+
+Targets come from the parent design (§7). **Measured** values are filled after a real load run — see `.superpowers/docs/plans/acceptance/plan-05-acceptance.md` (Task 9). Numbers below apply only under the stated local scenario — **not** a production bank SLA.
+
+| SLO | Target | Measured | Signal |
+| --- | ------ | -------- | ------ |
+| Gateway availability (non-5xx) | ≥ 99% in demo window | *(see plan-05-acceptance)* | `ledger_gateway_requests_total` ratio |
+| Read p95 (statement / tx) | &lt; 300 ms unloaded; document under load | *(see plan-05-acceptance)* | `ledger_gateway_request_duration_seconds` |
+| Apply auth p95 | Document baseline + under load | *(see plan-05-acceptance)* | `ledger_core_apply_duration_seconds` |
+| Consumer lag | &lt; 30 s in named scenario | *(see plan-05-acceptance)* | `ledger_consumer_lag` / Kafka tooling |
+| Non-idempotent double-apply | 0 | *(see plan-05-acceptance)* | Replay same `eventId`; identical outcome |
+
+**Consumer lag gauge (MVP):** Worker sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true offset lag. For real lag under load, use Kafka consumer-group tooling or Java-agent Kafka metrics until offset-based lag is wired.
+
+### Prometheus query examples
+
+Core apply p95 (all commands):
+
+```promql
+histogram_quantile(0.95, sum(rate(ledger_core_apply_duration_seconds_bucket[5m])) by (le))
+```
+
+Gateway availability (non-5xx ratio):
+
+```promql
+sum(rate(ledger_gateway_requests_total{status!~"5.."}[5m])) / sum(rate(ledger_gateway_requests_total[5m]))
+```
+
+Gateway read p95:
+
+```promql
+histogram_quantile(0.95, sum(rate(ledger_gateway_request_duration_seconds_bucket[5m])) by (le))
+```
+
+Worker process p95 by topic:
+
+```promql
+histogram_quantile(0.95, sum(rate(ledger_worker_process_duration_seconds_bucket[5m])) by (le, topic))
+```
+
+### Scale to ~150M customers (design narrative)
+
+A laptop cannot host 150M accounts honestly. The scale story is **partition design**, not a full dataset:
+
+- **Shard key = `accountId`** — cards belong to an account; all hot-path writes serialize per account (Plan 01+ per-account lock).
+- **Horizontal scale** — more Kafka partitions and Core worker instances keyed by `hash(accountId)`; each partition owns a disjoint account set.
+- **Local `N`** (e.g. 1k–10k via `MODE=load-slo`) validates **correctness and latency shape**, not capacity. Throughput at 150M comes from partition count and fleet size — not a bigger single-node Datomic on a dev machine.
+
+Design: `.superpowers/docs/specs/2026-08-10-issuer-ledger-plan-05-design.md` §7–8. Acceptance measurements: `.superpowers/docs/plans/acceptance/plan-05-acceptance.md`.
