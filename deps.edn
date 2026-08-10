@@ -21,4 +21,5 @@
   :core {:main-opts ["-m" "ledger.core.main"]}
   :worker {:main-opts ["-m" "ledger.worker.main"]}
   :simulator {:main-opts ["-m" "ledger.simulator.main"]}
-  :gateway {:main-opts ["-m" "ledger.gateway.main"]}}}
+  :gateway {:main-opts ["-m" "ledger.gateway.main"]}
+  :mint-jwt {:main-opts ["-m" "ledger.gateway.mint-jwt"]}}}

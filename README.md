@@ -95,3 +95,62 @@ curl -X POST http://localhost:50051/v1/apply-auth -H 'Content-Type: application/
 ```
 
 Generate gRPC stubs (requires `protoc` + `protoc-gen-grpc-java`): `./scripts/gen-proto.sh`
+
+## Gateway (Plan 03 — public read API)
+
+OAuth-style **Bearer JWT** on read-only routes. No write routes are mounted (no `/v1/seed`, `/v1/apply-*`, etc.).
+
+### Env
+
+| Variable | Default | Purpose |
+| -------- | ------- | ------- |
+| `GATEWAY_JWT_SECRET` | *(required)* | HS256 signing secret (must match mint script) |
+| `GATEWAY_PORT` | `8080` | Gateway listen port |
+| `CORE_URL` | `http://localhost:50051` | Core HTTP base URL |
+| `GATEWAY_RATE_PER_MIN` | `120` | Per-`sub` token bucket limit |
+
+Mint script env (optional): `JWT_SUB` (default `c1`), `JWT_ACCOUNT_ID` (default `a1`), `JWT_ROLES` (default `customer`; comma-separated, e.g. `ops` or `customer,ops`).
+
+### Run
+
+```bash
+make compose-up    # optional; gateway talks HTTP to Core
+make run-core      # seed data first (see Core section)
+export GATEWAY_JWT_SECRET=dev-secret
+make run-gateway   # http://localhost:8080
+```
+
+### Mint demo token (HS256)
+
+```bash
+export GATEWAY_JWT_SECRET=dev-secret
+TOKEN=$(./scripts/mint-demo-jwt.sh)
+# or: clojure -M:mint-jwt
+```
+
+Ops token for another account:
+
+```bash
+JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh
+```
+
+### curl examples
+
+Seed Core first (`./scripts/smoke-core.sh` or manual `/v1/seed` above), then:
+
+```bash
+curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
+```
+
+### Authz
+
+| Role | `account_id` resolution |
+| ---- | ----------------------- |
+| `customer` | Always JWT claim `account_id`; **403** if `?account_id=` differs |
+| `ops` | `?account_id=` query param, or claim if omitted; **403** if neither |
+
+Missing/invalid Bearer → **401**. Rate limit per JWT `sub` → **429**.
+
+Keycloak is optional (`docker compose --profile oauth` has a commented service); HS256 demo tokens are enough for acceptance.
