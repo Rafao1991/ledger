@@ -11,7 +11,7 @@
 (def ^:const topic-expire "ledger.auth.expire.requested")
 (def ^:const topic-statement-close "ledger.statement.close.requested")
 
-(def ^:private modes #{:auth-only :full :expire :statement-close})
+(def ^:private modes #{:auth-only :full :expire :statement-close :load-slo})
 
 (defn parse-mode
   [mode-str]
@@ -265,6 +265,21 @@
     (println (str "Published statement-close event=" event-id " account=" account-id
                   " topic=" topic-statement-close))))
 
+(defn load-slo-account-spec
+  [n {:keys [account-prefix card-prefix credit-limit]
+      :or {account-prefix "slo-a" card-prefix "card-"}}]
+  {:account-id (str account-prefix n)
+   :card-id (str card-prefix n)
+   :credit-limit credit-limit})
+
+(defn load-slo-account-specs
+  [account-count opts]
+  (mapv #(load-slo-account-spec % opts) (range 1 (inc account-count))))
+
+(defn load-slo-total-events
+  [accounts events-per-account]
+  (* accounts events-per-account))
+
 (defn run-statement-close-publisher!
   [& {:keys [kafka-bootstrap core-url account-id event-id statement-id skip-seed
              card-id credit-limit]
@@ -327,6 +342,46 @@
                            :full (str topic-clear ", " topic-settle)
                            :expire topic-expire)))))))
 
+(defn run-load-slo-publisher!
+  [& {:keys [kafka-bootstrap core-url accounts events-per-account amount currency
+             merchant-name credit-limit clear-delay-ms rate-per-sec]
+      :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
+           core-url (or (System/getenv "CORE_URL") "http://localhost:50051")
+           accounts (some-> (System/getenv "ACCOUNTS") parse-long)
+           events-per-account (some-> (System/getenv "EVENTS_PER_ACCOUNT") parse-long)
+           amount (some-> (System/getenv "AMOUNT") parse-long)
+           currency (or (System/getenv "CURRENCY") "BRL")
+           merchant-name (or (System/getenv "MERCHANT_NAME") "Simulator Shop")
+           rate-per-sec (some-> (System/getenv "RATE_PER_SEC") parse-double)
+           clear-delay-ms (some-> (System/getenv "CLEAR_DELAY_MS") parse-long)}}]
+  (let [accounts (or accounts 100)
+        events-per-account (or events-per-account 5)
+        amount (or amount 100)
+        credit-limit (or credit-limit (max 3000 (* events-per-account amount)))
+        account-specs (load-slo-account-specs accounts {:credit-limit credit-limit})
+        total-events (load-slo-total-events accounts events-per-account)
+        start-ms (System/currentTimeMillis)]
+    (println (str "Simulator → Kafka mode=load-slo (bootstrap " kafka-bootstrap
+                  ") accounts=" accounts " eventsPerAccount=" events-per-account))
+    (doseq [spec account-specs]
+      (post-seed! core-url spec))
+    (with-open [producer (make-producer kafka-bootstrap)]
+      (doseq [{:keys [account-id card-id]} account-specs]
+        (publish-batch! producer :full
+                        {:count events-per-account
+                         :account-id account-id
+                         :card-id card-id
+                         :amount amount
+                         :currency currency
+                         :merchant-name merchant-name
+                         :rate-per-sec rate-per-sec
+                         :clear-delay-ms clear-delay-ms
+                         :event-id-prefix (str "slo-" account-id)})))
+    (let [elapsed-ms (- (System/currentTimeMillis) start-ms)]
+      (println (str "load-slo summary: accounts=" accounts
+                    " events=" total-events
+                    " elapsedMs=" elapsed-ms)))))
+
 (defn run-publisher!
   [& {:keys [kafka-bootstrap core-url account-id card-id count amount currency
              merchant-name rate-per-sec skip-seed credit-limit mode clear-delay-ms
@@ -348,7 +403,8 @@
   (let [skip-seed (if (some? skip-seed)
                     skip-seed
                     (skip-seed? mode (System/getenv "SKIP_SEED")))]
-    (if (= mode :statement-close)
+    (cond
+      (= mode :statement-close)
       (run-statement-close-publisher!
        :kafka-bootstrap kafka-bootstrap
        :core-url core-url
@@ -358,6 +414,13 @@
        :skip-seed skip-seed
        :card-id card-id
        :credit-limit credit-limit)
+
+      (= mode :load-slo)
+      (run-load-slo-publisher!
+       :kafka-bootstrap kafka-bootstrap
+       :core-url core-url)
+
+      :else
       (let [clear-delay-ms (or clear-delay-ms (when (= mode :full) 200))
             count (or count 10)
             amount (or amount 100)

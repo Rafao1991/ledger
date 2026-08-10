@@ -93,9 +93,21 @@
   (is (= :auth-only (pub/parse-mode "auth-only")))
   (is (= :expire (pub/parse-mode "EXPIRE")))
   (is (= :statement-close (pub/parse-mode "statement-close")))
+  (is (= :load-slo (pub/parse-mode "load-slo")))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo
                         #"invalid MODE"
                         (pub/parse-mode "bogus"))))
+
+(deftest load-slo-account-specs
+  (let [specs (pub/load-slo-account-specs 3 {:credit-limit 5000})]
+    (is (= 3 (count specs)))
+    (is (= {:account-id "slo-a1" :card-id "card-1" :credit-limit 5000}
+           (first specs)))
+    (is (= "slo-a3" (:account-id (nth specs 2))))))
+
+(deftest load-slo-total-events
+  (is (= 500 (pub/load-slo-total-events 100 5)))
+  (is (= 50 (pub/load-slo-total-events 10 5))))
 
 (deftest lifecycle-actions-by-mode
   (is (= [] (pub/lifecycle-actions :auth-only)))
