@@ -64,7 +64,7 @@ Simulator env (optional):
 | `CARD_ID` | `card-1` |
 | `COUNT` | `10` |
 | `AMOUNT` | `100` |
-| `MODE` | `full` (`auth-only`, `expire`) |
+| `MODE` | `full` (`auth-only`, `expire`, `statement-close`) |
 | `CLEAR_DELAY_MS` | `200` when `MODE=full`; `0` if set explicitly |
 | `RATE_PER_SEC` | (burst) |
 | `SKIP_SEED` | `false` |
@@ -154,3 +154,90 @@ curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bear
 Missing/invalid Bearer → **401**. Rate limit per JWT `sub` → **429**.
 
 Keycloak is optional (`docker compose --profile oauth` has a commented service); HS256 demo tokens are enough for acceptance.
+
+## Plan 04 — statements, payments, disputes
+
+Statement **close** is async only: Simulator/script → Kafka `ledger.statement.close.requested` → Worker → Core `CloseStatement`. Gateway has **no** public close route (POST `/v1/close-statement` returns 404).
+
+Sync writes on Gateway: customer **payments** and **open dispute**; ops **review / accept / reject** disputes. Reads: statements and disputes.
+
+### E2E smoke (Plan 04)
+
+Five terminals (or background jobs):
+
+```bash
+make compose-up
+make run-core
+make run-worker    # includes ledger.statement.close.requested
+make run-gateway
+export GATEWAY_JWT_SECRET=dev-secret
+```
+
+Seed + lifecycle activity (auth/clear) via `./scripts/smoke-core.sh` or Plan 02 simulator, then:
+
+```bash
+# Close billing period (async)
+MODE=statement-close ./scripts/publish-statement-close.sh
+# or: EVENT_ID=sc-1 ACCOUNT_ID=a1 MODE=statement-close make run-sim
+```
+
+Worker should log `CloseStatement ok … outcome=closed`. List statements via Gateway (below).
+
+### Statement close publisher
+
+| Variable | Default |
+| -------- | ------- |
+| `MODE` | `statement-close` (via script) |
+| `EVENT_ID` | `sc-1` |
+| `ACCOUNT_ID` | `a1` |
+| `STATEMENT_ID` | (optional) |
+| `SKIP_SEED` | `false` |
+
+Kafka JSON shape:
+
+```json
+{"eventId":"sc-1","accountId":"a1","occurredAt":"2026-08-10T18:00:00Z","producer":"simulator"}
+```
+
+### Gateway curl — payments, disputes, statements
+
+Mint tokens (same as Plan 03):
+
+```bash
+export GATEWAY_JWT_SECRET=dev-secret
+CUSTOMER_TOKEN=$(./scripts/mint-demo-jwt.sh)
+OPS_TOKEN=$(JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh)
+```
+
+After Core has a **cleared** transaction (`clear_id` from apply-clear):
+
+```bash
+# Customer payment (Idempotency-Key required)
+curl -s -X POST http://localhost:8080/v1/payments \
+  -H "Authorization: Bearer $CUSTOMER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: pay-demo-1" \
+  -d '{"card_id":"card-1","amount":200}'
+
+# Customer open dispute (clear must be cleared/settled)
+curl -s -X POST http://localhost:8080/v1/disputes \
+  -H "Authorization: Bearer $CUSTOMER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: dispute-open-1" \
+  -d '{"card_id":"card-1","clear_id":"e-smoke-clear"}'
+
+# Ops review → accept (customer gets 403 on review)
+curl -s -X POST "http://localhost:8080/v1/disputes/{dispute_id}/review?account_id=a1" \
+  -H "Authorization: Bearer $OPS_TOKEN" \
+  -H "Idempotency-Key: dispute-review-1"
+
+curl -s -X POST "http://localhost:8080/v1/disputes/{dispute_id}/accept?account_id=a1" \
+  -H "Authorization: Bearer $OPS_TOKEN" \
+  -H "Idempotency-Key: dispute-accept-1"
+
+# Statements (after async close)
+curl -s http://localhost:8080/v1/statements -H "Authorization: Bearer $CUSTOMER_TOKEN"
+curl -s http://localhost:8080/v1/disputes -H "Authorization: Bearer $CUSTOMER_TOKEN"
+```
+
+Ops routes require JWT `roles` containing `ops`. Customer token cannot call `/disputes/{id}/review|accept|reject` (403).

@@ -9,8 +9,9 @@
 (def ^:const topic-clear "ledger.clear.requested")
 (def ^:const topic-settle "ledger.settle.requested")
 (def ^:const topic-expire "ledger.auth.expire.requested")
+(def ^:const topic-statement-close "ledger.statement.close.requested")
 
-(def ^:private modes #{:auth-only :full :expire})
+(def ^:private modes #{:auth-only :full :expire :statement-close})
 
 (defn parse-mode
   [mode-str]
@@ -63,6 +64,15 @@
     "cardId" (:card-id msg)
     "authId" (:auth-id msg)}))
 
+(defn statement-close-msg->json
+  [msg]
+  (json/write-str
+   (cond-> {"eventId" (:event-id msg)
+            "accountId" (:account-id msg)
+            "occurredAt" (:occurred-at msg)
+            "producer" (:producer msg)}
+     (:statement-id msg) (assoc "statementId" (:statement-id msg)))))
+
 (defn publish-clear!
   [producer msg]
   (.send producer (ProducerRecord. topic-clear (:event-id msg) (clear-msg->json msg))))
@@ -74,6 +84,10 @@
 (defn publish-expire!
   [producer msg]
   (.send producer (ProducerRecord. topic-expire (:event-id msg) (expire-msg->json msg))))
+
+(defn publish-statement-close!
+  [producer msg]
+  (.send producer (ProducerRecord. topic-statement-close (:event-id msg) (statement-close-msg->json msg))))
 
 (defn make-auth-msg
   [{:keys [event-id account-id card-id amount currency merchant-name auth-id]}]
@@ -109,6 +123,15 @@
    :account-id account-id
    :card-id card-id
    :auth-id auth-id})
+
+(defn make-statement-close-msg
+  [{:keys [event-id account-id occurred-at producer statement-id]
+    :or {producer "simulator"}}]
+  (cond-> {:event-id event-id
+           :account-id account-id
+           :occurred-at occurred-at
+           :producer producer}
+    statement-id (assoc :statement-id statement-id)))
 
 (defn lifecycle-actions
   [mode]
@@ -222,6 +245,39 @@
       (do (println (str "Seed ok account=" (:account-id opts) " card=" (:card-id opts)))
           true))))
 
+(defn publish-statement-close-once!
+  [producer {:keys [event-id account-id statement-id]}]
+  (let [msg (make-statement-close-msg {:event-id event-id
+                                       :account-id account-id
+                                       :occurred-at (str (java.time.Instant/now))
+                                       :statement-id statement-id})]
+    (publish-statement-close! producer msg)
+    (.flush producer)
+    (println (str "Published statement-close event=" event-id " account=" account-id
+                  " topic=" topic-statement-close))))
+
+(defn run-statement-close-publisher!
+  [& {:keys [kafka-bootstrap core-url account-id event-id statement-id skip-seed
+             card-id credit-limit]
+      :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
+           core-url (or (System/getenv "CORE_URL") "http://localhost:50051")
+           account-id (or (System/getenv "ACCOUNT_ID") "a1")
+           event-id (or (System/getenv "EVENT_ID") "sc-1")
+           card-id (or (System/getenv "CARD_ID") "card-1")
+           skip-seed (= "true" (System/getenv "SKIP_SEED"))
+           credit-limit (some-> (System/getenv "CREDIT_LIMIT") parse-long)
+           statement-id (System/getenv "STATEMENT_ID")}}]
+  (let [credit-limit (or credit-limit 3000)
+        opts {:account-id account-id :card-id card-id :credit-limit credit-limit}]
+    (println (str "Simulator → Kafka mode=statement-close (bootstrap " kafka-bootstrap ")"))
+    (when-not skip-seed
+      (post-seed! core-url opts))
+    (with-open [producer (make-producer kafka-bootstrap)]
+      (publish-statement-close-once! producer
+                                   {:event-id event-id
+                                    :account-id account-id
+                                    :statement-id statement-id}))))
+
 (defn publish-batch!
   [producer mode {:keys [count account-id card-id amount currency merchant-name rate-per-sec
                          event-id-prefix clear-delay-ms]
@@ -264,7 +320,8 @@
 
 (defn run-publisher!
   [& {:keys [kafka-bootstrap core-url account-id card-id count amount currency
-             merchant-name rate-per-sec skip-seed credit-limit mode clear-delay-ms]
+             merchant-name rate-per-sec skip-seed credit-limit mode clear-delay-ms
+             event-id statement-id]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
            core-url (or (System/getenv "CORE_URL") "http://localhost:50051")
            account-id (or (System/getenv "ACCOUNT_ID") "a1")
@@ -277,22 +334,34 @@
            skip-seed (= "true" (System/getenv "SKIP_SEED"))
            credit-limit (some-> (System/getenv "CREDIT_LIMIT") parse-long)
            mode (parse-mode (or (System/getenv "MODE") "full"))
-           clear-delay-ms (some-> (System/getenv "CLEAR_DELAY_MS") parse-long)}}]
-  (let [clear-delay-ms (or clear-delay-ms (when (= mode :full) 200))
-        count (or count 10)
-        amount (or amount 100)
-        credit-limit (or credit-limit (max 3000 (* count amount)))
-        opts {:account-id account-id :card-id card-id :credit-limit credit-limit}
-        publish-opts {:count count
-                      :account-id account-id
-                      :card-id card-id
-                      :amount amount
-                      :currency currency
-                      :merchant-name merchant-name
-                      :rate-per-sec rate-per-sec
-                      :clear-delay-ms clear-delay-ms}]
-    (println (str "Simulator → Kafka mode=" mode " (bootstrap " kafka-bootstrap ")"))
-    (when-not skip-seed
-      (post-seed! core-url opts))
-    (with-open [producer (make-producer kafka-bootstrap)]
-      (publish-batch! producer mode publish-opts))))
+           clear-delay-ms (some-> (System/getenv "CLEAR_DELAY_MS") parse-long)
+           event-id (or (System/getenv "EVENT_ID") "sc-1")
+           statement-id (System/getenv "STATEMENT_ID")}}]
+  (if (= mode :statement-close)
+    (run-statement-close-publisher!
+     :kafka-bootstrap kafka-bootstrap
+     :core-url core-url
+     :account-id account-id
+     :event-id event-id
+     :statement-id statement-id
+     :skip-seed skip-seed
+     :card-id card-id
+     :credit-limit credit-limit)
+    (let [clear-delay-ms (or clear-delay-ms (when (= mode :full) 200))
+          count (or count 10)
+          amount (or amount 100)
+          credit-limit (or credit-limit (max 3000 (* count amount)))
+          opts {:account-id account-id :card-id card-id :credit-limit credit-limit}
+          publish-opts {:count count
+                        :account-id account-id
+                        :card-id card-id
+                        :amount amount
+                        :currency currency
+                        :merchant-name merchant-name
+                        :rate-per-sec rate-per-sec
+                        :clear-delay-ms clear-delay-ms}]
+      (println (str "Simulator → Kafka mode=" mode " (bootstrap " kafka-bootstrap ")"))
+      (when-not skip-seed
+        (post-seed! core-url opts))
+      (with-open [producer (make-producer kafka-bootstrap)]
+        (publish-batch! producer mode publish-opts)))))

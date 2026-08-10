@@ -66,11 +66,33 @@
             :authId "e1"}
            parsed))))
 
+(deftest statement-close-msg-json-format
+  (let [msg {:event-id "sc-1"
+             :account-id "a1"
+             :occurred-at "2026-08-10T18:00:00Z"
+             :producer "simulator"}
+        parsed (json/read-str (pub/statement-close-msg->json msg) :key-fn keyword)]
+    (is (= {:eventId "sc-1"
+            :accountId "a1"
+            :occurredAt "2026-08-10T18:00:00Z"
+            :producer "simulator"}
+           parsed))))
+
+(deftest statement-close-msg-json-includes-optional-statement-id
+  (let [msg {:event-id "sc-2"
+             :account-id "a1"
+             :occurred-at "2026-08-10T18:00:00Z"
+             :producer "simulator"
+             :statement-id "stmt-1"}
+        parsed (json/read-str (pub/statement-close-msg->json msg) :key-fn keyword)]
+    (is (= "stmt-1" (:statementId parsed)))))
+
 (deftest parse-mode-routing
   (is (= :full (pub/parse-mode nil)))
   (is (= :full (pub/parse-mode "full")))
   (is (= :auth-only (pub/parse-mode "auth-only")))
   (is (= :expire (pub/parse-mode "EXPIRE")))
+  (is (= :statement-close (pub/parse-mode "statement-close")))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo
                         #"invalid MODE"
                         (pub/parse-mode "bogus"))))

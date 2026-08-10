@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Publish one StatementCloseRequested event to ledger.statement.close.requested.
+#
+# Env (optional):
+#   KAFKA_BOOTSTRAP  default localhost:9092
+#   CORE_URL         default http://localhost:50051
+#   ACCOUNT_ID       default a1
+#   EVENT_ID         default sc-1
+#   STATEMENT_ID     optional
+#   SKIP_SEED        default false (set true to skip Core /v1/seed)
+#
+# Usage:
+#   ./scripts/publish-statement-close.sh
+#   EVENT_ID=sc-2 ACCOUNT_ID=a1 ./scripts/publish-statement-close.sh
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+export MODE=statement-close
+export EVENT_ID="${EVENT_ID:-sc-1}"
+export ACCOUNT_ID="${ACCOUNT_ID:-a1}"
+
+exec clojure -M:simulator
