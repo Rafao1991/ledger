@@ -243,3 +243,15 @@ curl -s http://localhost:8080/v1/disputes -H "Authorization: Bearer $CUSTOMER_TO
 ```
 
 Ops routes require JWT `roles` containing `ops`. Customer token cannot call `/disputes/{id}/review|accept|reject` (403).
+
+## Plan 05 — Telemetry (stub)
+
+Bring up the local stack, fetch the Java agent, and run services with OTLP export:
+
+```bash
+make compose-telemetry-up   # Collector, Jaeger :16686, Prometheus :9090
+make fetch-otel-agent       # downloads tools/opentelemetry-javaagent.jar (gitignored)
+make run-core-otel          # or run-worker-otel / run-gateway-otel
+```
+
+Full SLO table, load scenario (`MODE=load-slo`), and 150M scale narrative — see Plan 05 Task 8 / `plan-05-acceptance`.
