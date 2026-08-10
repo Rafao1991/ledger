@@ -1,15 +1,29 @@
 (ns ledger.worker.auth-consumer
   (:require [clojure.data.json :as json]
             [clojure.string :as str])
-  (:import (org.apache.kafka.clients.consumer ConsumerConfig KafkaConsumer OffsetAndMetadata)
+  (:import (org.apache.kafka.clients.consumer ConsumerConfig ConsumerRecords KafkaConsumer OffsetAndMetadata)
            (org.apache.kafka.common TopicPartition)
            (org.apache.kafka.common.serialization StringDeserializer)))
 
+(def ^:const topic-auth "ledger.auth.requested")
+(def ^:const topic-clear "ledger.clear.requested")
+(def ^:const topic-settle "ledger.settle.requested")
+(def ^:const topic-expire "ledger.auth.expire.requested")
+
 (def ^:const topic "ledger.auth.requested")
+
+(def ^:const topics [topic-auth topic-clear topic-settle topic-expire])
+
 (def ^:const consumer-group "ledger-worker")
 
+(def topic->path
+  {topic-auth "/v1/apply-auth"
+   topic-clear "/v1/apply-clear"
+   topic-settle "/v1/apply-settle"
+   topic-expire "/v1/apply-expire"})
+
 (defn parse-message
-  "Kafka camelCase JSON → domain map (kebab-case keys)."
+  "Kafka camelCase JSON → domain map for auth topic (kebab-case keys)."
   [json-str]
   (let [{:keys [eventId accountId cardId amount currency merchant authId]}
         (json/read-str json-str :key-fn keyword)]
@@ -21,8 +35,51 @@
       merchant (assoc :merchant merchant)
       authId (assoc :auth-id authId))))
 
+(defn parse-clear-message
+  [json-str]
+  (let [{:keys [eventId accountId cardId authId amount currency clearId]}
+        (json/read-str json-str :key-fn keyword)]
+    (cond-> {:event-id eventId
+             :account-id accountId
+             :card-id cardId
+             :auth-id authId
+             :amount amount
+             :currency currency}
+      clearId (assoc :clear-id clearId))))
+
+(defn parse-settle-message
+  [json-str]
+  (let [{:keys [eventId accountId cardId clearId settlementId]}
+        (json/read-str json-str :key-fn keyword)]
+    (cond-> {:event-id eventId
+             :account-id accountId
+             :card-id cardId
+             :clear-id clearId}
+      settlementId (assoc :settlement-id settlementId))))
+
+(defn parse-expire-message
+  [json-str]
+  (let [{:keys [eventId accountId cardId authId]}
+        (json/read-str json-str :key-fn keyword)]
+    {:event-id eventId
+     :account-id accountId
+     :card-id cardId
+     :auth-id authId}))
+
+(def topic->parser
+  {topic-auth parse-message
+   topic-clear parse-clear-message
+   topic-settle parse-settle-message
+   topic-expire parse-expire-message})
+
+(defn parse-message-by-topic
+  [topic json-str]
+  (if-let [parser (get topic->parser topic)]
+    (parser json-str)
+    (throw (ex-info "unknown topic" {:topic topic}))))
+
 (defn domain->core-body
-  "Domain map → Core HTTP JSON (snake_case keys)."
+  "Domain map → Core HTTP JSON (snake_case keys) for auth."
   [{:keys [event-id account-id card-id amount currency merchant auth-id]}]
   (cond-> {:event_id event-id
            :account_id account-id
@@ -32,17 +89,69 @@
     (:name merchant) (assoc :merchant_name (:name merchant))
     auth-id (assoc :auth_id auth-id)))
 
+(defn clear-domain->core-body
+  [{:keys [event-id account-id card-id auth-id amount currency clear-id]}]
+  (cond-> {:event_id event-id
+           :account_id account-id
+           :card_id card-id
+           :auth_id auth-id
+           :amount amount
+           :currency currency}
+    clear-id (assoc :clear_id clear-id)))
+
+(defn settle-domain->core-body
+  [{:keys [event-id account-id card-id clear-id settlement-id]}]
+  (cond-> {:event_id event-id
+           :account_id account-id
+           :card_id card-id
+           :clear_id clear-id}
+    settlement-id (assoc :settlement_id settlement-id)))
+
+(defn expire-domain->core-body
+  [{:keys [event-id account-id card-id auth-id]}]
+  {:event_id event-id
+   :account_id account-id
+   :card_id card-id
+   :auth_id auth-id})
+
+(defn domain->core-body-by-topic
+  [topic domain]
+  (if-let [body-fn (get {topic-auth domain->core-body
+                         topic-clear clear-domain->core-body
+                         topic-settle settle-domain->core-body
+                         topic-expire expire-domain->core-body}
+                        topic)]
+    (body-fn domain)
+    (throw (ex-info "unknown topic" {:topic topic}))))
+
 (defn apply-auth-response?
   "200 with authorized or declined business outcome."
   [status body]
   (and (= 200 status)
        (#{"authorized" "declined"} (:outcome body))))
 
-(defn post-apply-auth!
-  [core-url domain]
-  (let [url (str (if (str/ends-with? core-url "/") (subs core-url 0 (dec (count core-url))) core-url)
-                 "/v1/apply-auth")
-        payload (json/write-str (domain->core-body domain))]
+(defn lifecycle-response?
+  "200 with cleared, settled, expired, or rejected business outcome."
+  [status body]
+  (and (= 200 status)
+       (#{"cleared" "settled" "expired" "rejected"} (:outcome body))))
+
+(defn success-response?
+  [topic status body]
+  (if (= topic topic-auth)
+    (apply-auth-response? status body)
+    (lifecycle-response? status body)))
+
+(defn normalize-core-url
+  [core-url]
+  (if (str/ends-with? core-url "/")
+    (subs core-url 0 (dec (count core-url)))
+    core-url))
+
+(defn post-json!
+  [core-url path payload-map]
+  (let [url (str (normalize-core-url core-url) path)
+        payload (json/write-str payload-map)]
     (try
       (let [conn (.openConnection (java.net.URL. url))
             _ (doto ^java.net.HttpURLConnection conn
@@ -61,31 +170,49 @@
       (catch java.io.IOException e
         {:status nil :body nil :error e}))))
 
+(defn post-apply-auth!
+  [core-url domain]
+  (post-json! core-url "/v1/apply-auth" (domain->core-body domain)))
+
+(defn post-apply!
+  [core-url topic domain]
+  (post-json! core-url (get topic->path topic) (domain->core-body-by-topic topic domain)))
+
 (defn process-record!
   [core-url record]
-  (try
-    (let [domain (parse-message (.value record))
-          {:keys [status body error]} (post-apply-auth! core-url domain)]
-      (cond
-        error
-        (do (println (str "ApplyAuth connection error event=" (:event-id domain) ": " (.getMessage error)))
-            false)
+  (let [topic (.topic record)
+        path (get topic->path topic)]
+    (if (nil? path)
+      (do (println (str "Unknown topic offset=" (.offset record) " topic=" topic))
+          false)
+      (try
+        (let [domain (parse-message-by-topic topic (.value record))
+              {:keys [status body error]} (post-apply! core-url topic domain)
+              label (subs path 4)]
+          (cond
+            error
+            (do (println (str label " connection error event=" (:event-id domain)
+                              ": " (.getMessage error)))
+                false)
 
-        (apply-auth-response? status body)
-        (do (println (str "ApplyAuth ok event=" (:event-id domain) " outcome=" (:outcome body)))
-            true)
+            (success-response? topic status body)
+            (do (println (str label " ok event=" (:event-id domain)
+                              " outcome=" (:outcome body)))
+                true)
 
-        (and status (>= status 500))
-        (do (println (str "ApplyAuth server error event=" (:event-id domain) " status=" status))
-            false)
+            (and status (>= status 500))
+            (do (println (str label " server error event=" (:event-id domain)
+                              " status=" status))
+                false)
 
-        :else
-        (do (println (str "ApplyAuth unexpected response event=" (:event-id domain)
-                          " status=" status " body=" body))
-            false)))
-    (catch Exception e
-      (println (str "ApplyAuth parse error offset=" (.offset record) ": " (.getMessage e)))
-      false)))
+            :else
+            (do (println (str label " unexpected response event=" (:event-id domain)
+                              " status=" status " body=" body))
+                false)))
+        (catch Exception e
+          (println (str "Parse error topic=" topic " offset=" (.offset record)
+                        ": " (.getMessage e)))
+          false)))))
 
 (defn process-batch!
   "Process records in order; commit each success; stop at first failure."
@@ -111,18 +238,23 @@
    ConsumerConfig/VALUE_DESERIALIZER_CLASS_CONFIG (.getName StringDeserializer)
    ConsumerConfig/AUTO_OFFSET_RESET_CONFIG "earliest"})
 
+(defn records-seq
+  [^ConsumerRecords records]
+  (iterator-seq (.iterator records)))
+
 (defn run-consumer!
   [& {:keys [kafka-bootstrap core-url poll-ms]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
            core-url (or (System/getenv "CORE_URL") "http://localhost:50051")
            poll-ms 1000}}]
   (let [consumer (KafkaConsumer. (consumer-props kafka-bootstrap))]
-    (.subscribe consumer [topic])
-    (println (str "Worker consuming " topic " → " core-url "/v1/apply-auth"
+    (.subscribe consumer topics)
+    (println (str "Worker consuming " (str/join ", " topics)
+                  " → " (normalize-core-url core-url)
                   " (bootstrap " kafka-bootstrap ")"))
     (loop []
       (let [records (.poll consumer poll-ms)]
         (process-batch! #(process-record! core-url %)
                         #(commit-record! consumer %)
-                        (.records records topic))
+                        (records-seq records))
         (recur)))))

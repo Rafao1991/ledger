@@ -9,8 +9,30 @@
          (c/parse-message
           "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\",\"merchant\":{\"name\":\"Cafe\"},\"authId\":\"e1\"}"))))
 
+(deftest parse-clear-message
+  (is (= {:event-id "e-c1" :account-id "a1" :card-id "card-1"
+          :auth-id "a1" :amount 1000 :currency "BRL"}
+         (c/parse-clear-message
+          "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"a1\",\"amount\":1000,\"currency\":\"BRL\"}"))))
+
+(deftest parse-settle-message
+  (is (= {:event-id "e-s1" :account-id "a1" :card-id "card-1" :clear-id "e-c1"}
+         (c/parse-settle-message
+          "{\"eventId\":\"e-s1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"clearId\":\"e-c1\"}"))))
+
+(deftest parse-expire-message
+  (is (= {:event-id "e-x1" :account-id "a1" :card-id "card-1" :auth-id "a1"}
+         (c/parse-expire-message
+          "{\"eventId\":\"e-x1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"a1\"}"))))
+
+(deftest topic-to-path-map
+  (is (= "/v1/apply-auth" (get c/topic->path c/topic-auth)))
+  (is (= "/v1/apply-clear" (get c/topic->path c/topic-clear)))
+  (is (= "/v1/apply-settle" (get c/topic->path c/topic-settle)))
+  (is (= "/v1/apply-expire" (get c/topic->path c/topic-expire))))
+
 (deftest domain-to-core-body
-  (testing "snake_case for Core HTTP"
+  (testing "snake_case for Core HTTP auth"
     (is (= {:event_id "e1"
             :account_id "a1"
             :card_id "card-1"
@@ -22,11 +44,32 @@
             {:event-id "e1" :account-id "a1" :card-id "card-1"
              :amount 1000 :currency "BRL" :merchant {:name "Cafe"} :auth-id "e1"})))))
 
+(deftest lifecycle-domain-to-core-body
+  (is (= {:event_id "e-c1" :account_id "a1" :card_id "card-1"
+          :auth_id "a1" :amount 1000 :currency "BRL"}
+         (c/clear-domain->core-body
+          {:event-id "e-c1" :account-id "a1" :card-id "card-1"
+           :auth-id "a1" :amount 1000 :currency "BRL"})))
+  (is (= {:event_id "e-s1" :account_id "a1" :card_id "card-1" :clear_id "e-c1"}
+         (c/settle-domain->core-body
+          {:event-id "e-s1" :account-id "a1" :card-id "card-1" :clear-id "e-c1"})))
+  (is (= {:event_id "e-x1" :account_id "a1" :card_id "card-1" :auth_id "a1"}
+         (c/expire-domain->core-body
+          {:event-id "e-x1" :account-id "a1" :card-id "card-1" :auth-id "a1"}))))
+
 (deftest apply-auth-response-accepts-business-outcomes
   (is (c/apply-auth-response? 200 {:outcome "authorized" :auth_id "e1"}))
   (is (c/apply-auth-response? 200 {:outcome "declined" :auth_id "e1" :reason "limit"}))
   (is (not (c/apply-auth-response? 500 {:error "boom"})))
   (is (not (c/apply-auth-response? 200 {:outcome "unknown"}))))
+
+(deftest lifecycle-response-accepts-business-outcomes
+  (is (c/lifecycle-response? 200 {:outcome "cleared" :clear_id "e-c1"}))
+  (is (c/lifecycle-response? 200 {:outcome "settled" :settlement_id "e-s1"}))
+  (is (c/lifecycle-response? 200 {:outcome "expired" :auth_id "a1"}))
+  (is (c/lifecycle-response? 200 {:outcome "rejected" :reason "auth-not-open"}))
+  (is (not (c/lifecycle-response? 500 {:error "boom"})))
+  (is (not (c/lifecycle-response? 200 {:outcome "authorized"}))))
 
 (deftest process-batch-stops-at-first-failure
   (let [committed (atom [])
