@@ -47,6 +47,33 @@
     offset (drop offset)
     limit (take limit)))
 
+(def ^:private active-dispute-statuses #{:open :under-review})
+
+(defn- dispute-delta
+  "Derives the dispute upsert fields from an append-result! payload/result pair.
+   Only success transitions carry :dispute-patch; rejects are ignored here."
+  [{:keys [account-id card-id]} result]
+  (when-let [patch (:dispute-patch result)]
+    (let [opened-fact (find-fact (:facts-to-append result)
+                                  #(= :dispute-opened (:fact-type %)))]
+      (cond-> {:dispute-id (:dispute-id result)}
+        account-id (assoc :account-id account-id)
+        card-id (assoc :card-id card-id)
+        opened-fact (merge (select-keys opened-fact [:clear-id :auth-id :amount]))
+        true (merge patch)))))
+
+(defn- last-close-index [facts]
+  (->> facts
+       (map-indexed vector)
+       (filter #(= :statement-closed (:fact-type (second %))))
+       last
+       first))
+
+(defn- enrich-cleared [fact card-id]
+  (if (= :cleared (:fact-type fact))
+    (assoc fact :card-id card-id)
+    fact))
+
 (defn- facts-tied-to-auth [facts auth-id]
   (let [clear-id (:clear-id (some #(when (and (= auth-id (:auth-id %))
                                                (= :cleared (:fact-type %)))
@@ -60,7 +87,8 @@
             facts)))
 
 (defn create-store []
-  (let [state (atom {:accounts {} :cards {} :facts {} :events {}})]
+  (let [state (atom {:accounts {} :cards {} :facts {} :events {}
+                      :disputes {} :statements {}})]
     (reify p/FactStore
       (seed-customer! [_ {:keys [customer-id account-id billing-day cards]}]
         (swap! state
@@ -112,23 +140,38 @@
                     #(and (= :settled (:fact-type %))
                           (= clear-id (:clear-id %))))))
 
-      (append-result! [_ {:keys [event-id card-id result]}]
+      (append-result! [_ {:keys [event-id account-id card-id result]}]
         (let [prior (get-in @state [:events event-id])]
           (if prior
             prior
             (do
               (swap! state
                      (fn [st]
-                       (let [existing (get-in st [:facts card-id] [])
-                             patched (apply-auth-patches existing (:auth-patches result))
-                             facts (vec (concat patched (:facts-to-append result)))
+                       (let [card-ids (if card-id
+                                        [card-id]
+                                        (->> (:cards st) vals
+                                             (filter #(= account-id (:account-id %)))
+                                             (map :card-id)))
                              held-delta (get-in result [:card-projection-patch :held-delta] 0)
-                             open-balance-delta (get-in result [:card-projection-patch :open-balance-delta] 0)]
-                         (-> st
-                             (assoc-in [:facts card-id] facts)
-                             (assoc-in [:events event-id] result)
-                             (update-in [:cards card-id :held] #(+ (or % 0) held-delta))
-                             (update-in [:cards card-id :open-balance] #(+ (or % 0) open-balance-delta))))))
+                             open-balance-delta (get-in result [:card-projection-patch :open-balance-delta] 0)
+                             st (reduce (fn [st* cid]
+                                          (let [existing (get-in st* [:facts cid] [])
+                                                patched (apply-auth-patches existing (:auth-patches result))
+                                                facts (vec (concat patched (:facts-to-append result)))]
+                                            (-> st*
+                                                (assoc-in [:facts cid] facts)
+                                                (update-in [:cards cid :held] #(+ (or % 0) held-delta))
+                                                (update-in [:cards cid :open-balance] #(+ (or % 0) open-balance-delta)))))
+                                        st
+                                        card-ids)
+                             ddelta (dispute-delta {:account-id account-id :card-id card-id} result)
+                             st (if ddelta
+                                  (update-in st [:disputes (:dispute-id ddelta)] merge ddelta)
+                                  st)
+                             st (if-let [statement (:statement result)]
+                                  (assoc-in st [:statements (:statement-id statement)] statement)
+                                  st)]
+                         (assoc-in st [:events event-id] result))))
               result))))
 
       (append-auth-result! [this payload]
@@ -163,4 +206,66 @@
           (vec auth-ids)))
 
       (facts-for-auth [_ card-id auth-id]
-        (vec (facts-tied-to-auth (get-in @state [:facts card-id] []) auth-id))))))
+        (vec (facts-tied-to-auth (get-in @state [:facts card-id] []) auth-id)))
+
+      (find-clear-by-id [_ account-id clear-id]
+        (let [card-ids (->> (:cards @state) vals
+                             (filter #(= account-id (:account-id %)))
+                             (map :card-id))]
+          (some (fn [cid]
+                  (when-let [f (find-fact (get-in @state [:facts cid] [])
+                                           #(and (= :cleared (:fact-type %))
+                                                 (= clear-id (:clear-id %))))]
+                    {:card-id cid :clear-fact f}))
+                card-ids)))
+
+      (auth-status-for-clear [_ card-id clear-id]
+        (let [facts (get-in @state [:facts card-id] [])]
+          (when (find-fact facts #(and (= :cleared (:fact-type %))
+                                        (= clear-id (:clear-id %))))
+            (if (find-fact facts #(and (= :settled (:fact-type %))
+                                        (= clear-id (:clear-id %))))
+              :settled
+              :cleared))))
+
+      (find-active-dispute-for-clear [_ account-id clear-id]
+        (->> (:disputes @state) vals
+             (filter #(and (= account-id (:account-id %))
+                           (= clear-id (:clear-id %))
+                           (contains? active-dispute-statuses (:status %))))
+             first))
+
+      (get-dispute [_ dispute-id]
+        (get-in @state [:disputes dispute-id]))
+
+      (list-disputes-by-account [_ account-id]
+        (->> (:disputes @state) vals
+             (filter #(= account-id (:account-id %)))
+             vec))
+
+      (put-dispute! [_ dispute-map]
+        (swap! state update-in [:disputes (:dispute-id dispute-map)] merge dispute-map)
+        (get-in @state [:disputes (:dispute-id dispute-map)]))
+
+      (open-period-facts [_ account-id]
+        (let [cards (->> (:cards @state) vals (filter #(= account-id (:account-id %))))]
+          (vec (mapcat (fn [{:keys [card-id]}]
+                         (let [facts (get-in @state [:facts card-id] [])
+                               close-idx (last-close-index facts)
+                               open-facts (if close-idx
+                                            (subvec facts (inc close-idx))
+                                            facts)]
+                           (map #(enrich-cleared % card-id) open-facts)))
+                       cards))))
+
+      (get-statement [_ statement-id]
+        (get-in @state [:statements statement-id]))
+
+      (list-statements-by-account [_ account-id]
+        (->> (:statements @state) vals
+             (filter #(= account-id (:account-id %)))
+             vec))
+
+      (put-statement! [_ statement-map]
+        (swap! state assoc-in [:statements (:statement-id statement-map)] statement-map)
+        statement-map))))

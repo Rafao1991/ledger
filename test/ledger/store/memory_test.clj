@@ -6,6 +6,9 @@
             [ledger.domain.clear :as clear]
             [ledger.domain.expire :as expire]
             [ledger.domain.settle :as settle]
+            [ledger.domain.payment :as payment]
+            [ledger.domain.dispute :as dispute]
+            [ledger.domain.statement :as statement]
             [ledger.domain.projections :as proj]))
 
 (defn- seed-store []
@@ -151,3 +154,98 @@
         types (map :fact-type facts)]
     (is (= [:authorized :cleared :settled] types))
     (is (= :cleared (get-in (nth facts 0) [:status])))))
+
+(defn- auth-and-clear!
+  "Seeds an authorized+cleared amount on card-1, returns the clear-id."
+  [s event-prefix amount]
+  (let [auth-event (str event-prefix "-auth")
+        clear-event (str event-prefix "-clear")]
+    (p/append-result! s {:event-id auth-event :account-id "acc-1" :card-id "card-1"
+                          :result (auth/decide-auth (assoc (auth-ctx s auth-event) :amount amount))})
+    (let [open-auth (p/find-open-auth s "card-1" auth-event)
+          clear-result (clear/decide-clear
+                        {:event-id clear-event :auth-id auth-event :account-id "acc-1" :card-id "card-1"
+                         :amount amount :currency "BRL" :prior-event-result nil :open-auth open-auth})]
+      (p/append-result! s {:event-id clear-event :account-id "acc-1" :card-id "card-1" :result clear-result})
+      clear-event)))
+
+(deftest payment-reduces-open-balance
+  (let [s (seed-store)
+        _ (auth-and-clear! s "e1" 1000)
+        pay-result (payment/decide-payment
+                    {:event-id "e-pay" :amount 400 :card (p/get-card s "card-1") :prior-event-result nil})
+        _ (p/append-result! s {:event-id "e-pay" :account-id "acc-1" :card-id "card-1" :result pay-result})
+        card (p/get-card s "card-1")]
+    (is (= :paid (:outcome pay-result)))
+    (is (= 600 (:open-balance card)))
+    (is (some #(= :payment (:fact-type %)) (p/card-facts s "card-1")))))
+
+(deftest dispute-lifecycle-put-list-active-and-credit
+  (let [s (seed-store)
+        clear-id (auth-and-clear! s "e1" 1000)
+        {:keys [card-id clear-fact]} (p/find-clear-by-id s "acc-1" clear-id)
+        auth-status (p/auth-status-for-clear s card-id clear-id)
+        open-result (dispute/decide-open-dispute
+                     {:event-id "e-open" :dispute-id "d1" :clear-id clear-id
+                      :clear-fact clear-fact :auth-status auth-status
+                      :active-dispute (p/find-active-dispute-for-clear s "acc-1" clear-id)
+                      :prior-event-result nil})
+        _ (p/append-result! s {:event-id "e-open" :account-id "acc-1" :card-id card-id :result open-result})]
+    (is (= "card-1" card-id))
+    (is (= :cleared auth-status))
+    (is (= :opened (:outcome open-result)))
+    (is (= :open (:status (p/get-dispute s "d1"))))
+    (is (= 1 (count (p/list-disputes-by-account s "acc-1"))))
+    (is (some? (p/find-active-dispute-for-clear s "acc-1" clear-id)))
+    (let [review-result (dispute/decide-start-review
+                         {:event-id "e-review" :dispute-id "d1" :dispute (p/get-dispute s "d1")
+                          :prior-event-result nil})
+          _ (p/append-result! s {:event-id "e-review" :account-id "acc-1" :card-id card-id :result review-result})
+          accept-result (dispute/decide-accept-dispute
+                         {:event-id "e-accept" :dispute-id "d1" :dispute (p/get-dispute s "d1")
+                          :prior-event-result nil})
+          _ (p/append-result! s {:event-id "e-accept" :account-id "acc-1" :card-id card-id :result accept-result})
+          card (p/get-card s "card-1")]
+      (is (= :accepted (:status (p/get-dispute s "d1"))))
+      (is (nil? (p/find-active-dispute-for-clear s "acc-1" clear-id)))
+      (is (= 0 (:open-balance card)))
+      (is (some #(= :dispute-credit (:fact-type %)) (p/card-facts s "card-1"))))))
+
+(deftest close-statement-puts-statement-and-scopes-next-period
+  (let [s (seed-store)
+        _ (auth-and-clear! s "e1" 1000)
+        _ (p/append-result! s {:event-id "e-pay" :account-id "acc-1" :card-id "card-1"
+                               :result (payment/decide-payment
+                                        {:event-id "e-pay" :amount 300
+                                         :card (p/get-card s "card-1") :prior-event-result nil})})
+        period-facts (p/open-period-facts s "acc-1")
+        close-result (statement/decide-close-statement
+                      {:event-id "e-close" :account-id "acc-1" :statement-id nil
+                       :period-facts period-facts :prior-event-result nil})
+        _ (p/append-result! s {:event-id "e-close" :account-id "acc-1" :card-id nil :result close-result})]
+    (is (every? :card-id (filter #(= :cleared (:fact-type %)) period-facts)))
+    (is (= :closed (:outcome close-result)))
+    (is (= 700 (get-in close-result [:statement :total-due])))
+    (let [stmt-id (get-in close-result [:statement :statement-id])]
+      (is (= stmt-id (:statement-id (p/get-statement s stmt-id))))
+      (is (= 1 (count (p/list-statements-by-account s "acc-1")))))
+    (is (= [] (p/open-period-facts s "acc-1")))
+    (let [_ (auth-and-clear! s "e2" 500)
+          next-period (p/open-period-facts s "acc-1")]
+      (is (= 1 (count (filter #(= :cleared (:fact-type %)) next-period))))
+      (is (= 500 (:amount (first (filter #(= :cleared (:fact-type %)) next-period))))))))
+
+(deftest close-statement-idempotent-by-event-id
+  (let [s (seed-store)
+        _ (auth-and-clear! s "e1" 1000)
+        period-facts (p/open-period-facts s "acc-1")
+        close-result (statement/decide-close-statement
+                      {:event-id "e-close" :account-id "acc-1" :statement-id nil
+                       :period-facts period-facts :prior-event-result nil})
+        r1 (p/append-result! s {:event-id "e-close" :account-id "acc-1" :card-id nil :result close-result})
+        r2 (p/append-result! s {:event-id "e-close" :account-id "acc-1" :card-id nil
+                                 :result (statement/decide-close-statement
+                                          {:event-id "e-close" :account-id "acc-1" :statement-id nil
+                                           :period-facts period-facts :prior-event-result r1})})]
+    (is (= r1 r2))
+    (is (= 1 (count (p/list-statements-by-account s "acc-1"))))))
