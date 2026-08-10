@@ -66,55 +66,53 @@
        :card-projection-patch (no-op-patch)})))
 
 (defn decide-accept-dispute
-  [{:keys [event-id dispute prior-event-result]}]
+  [{:keys [event-id dispute-id dispute prior-event-result]}]
   (if prior-event-result
     prior-event-result
-    (let [dispute-id (:dispute-id dispute)]
-      (cond
-        (nil? dispute)
-        (reject :dispute-not-found :dispute-id dispute-id)
+    (cond
+      (nil? dispute)
+      (reject :dispute-not-found :dispute-id dispute-id)
 
-        (not= :under-review (:status dispute))
-        (reject :invalid-dispute-state :dispute-id dispute-id)
+      (not= :under-review (:status dispute))
+      (reject :invalid-dispute-state :dispute-id dispute-id)
 
-        :else
-        (let [amount (:amount dispute)
-              card-id (:card-id dispute)
-              clear-id (:clear-id dispute)]
-          {:outcome :accepted
-           :dispute-id dispute-id
-           :dispute-patch {:status :accepted}
-           :facts-to-append [{:fact-type :dispute-credit
-                              :dispute-id dispute-id
-                              :clear-id clear-id
-                              :card-id card-id
-                              :amount amount
-                              :event-id event-id}
-                             {:fact-type :dispute-accepted
-                              :dispute-id dispute-id
-                              :event-id event-id}]
-           :auth-patches []
-           :card-projection-patch {:held-delta 0
-                                   :open-balance-delta (- amount)}})))))
-
-(defn decide-reject-dispute
-  [{:keys [event-id dispute prior-event-result]}]
-  (if prior-event-result
-    prior-event-result
-    (let [dispute-id (:dispute-id dispute)]
-      (cond
-        (nil? dispute)
-        (reject :dispute-not-found :dispute-id dispute-id)
-
-        (not= :under-review (:status dispute))
-        (reject :invalid-dispute-state :dispute-id dispute-id)
-
-        :else
-        {:outcome :rejected
+      :else
+      (let [amount (:amount dispute)
+            card-id (:card-id dispute)
+            clear-id (:clear-id dispute)]
+        {:outcome :accepted
          :dispute-id dispute-id
-         :dispute-patch {:status :rejected}
-         :facts-to-append [{:fact-type :dispute-rejected
+         :dispute-patch {:status :accepted}
+         :facts-to-append [{:fact-type :dispute-credit
+                            :dispute-id dispute-id
+                            :clear-id clear-id
+                            :card-id card-id
+                            :amount amount
+                            :event-id event-id}
+                           {:fact-type :dispute-accepted
                             :dispute-id dispute-id
                             :event-id event-id}]
          :auth-patches []
-         :card-projection-patch (no-op-patch)}))))
+         :card-projection-patch {:held-delta 0
+                                 :open-balance-delta (- amount)}}))))
+
+(defn decide-reject-dispute
+  [{:keys [event-id dispute-id dispute prior-event-result]}]
+  (if prior-event-result
+    prior-event-result
+    (cond
+      (nil? dispute)
+      (reject :dispute-not-found :dispute-id dispute-id)
+
+      (not= :under-review (:status dispute))
+      (reject :invalid-dispute-state :dispute-id dispute-id)
+
+      :else
+      {:outcome :rejected
+       :dispute-id dispute-id
+       :dispute-patch {:status :rejected}
+       :facts-to-append [{:fact-type :dispute-rejected
+                          :dispute-id dispute-id
+                          :event-id event-id}]
+       :auth-patches []
+       :card-projection-patch (no-op-patch)})))

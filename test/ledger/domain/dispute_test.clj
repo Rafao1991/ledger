@@ -95,6 +95,15 @@
          (:reason (sut/decide-reject-dispute
                    {:event-id "e1" :dispute nil :prior-event-result nil})))))
 
+(deftest accept-reject-not-found-includes-dispute-id
+  (let [ctx {:event-id "e1" :dispute-id "d1" :dispute nil :prior-event-result nil}
+        accept-r (sut/decide-accept-dispute ctx)
+        reject-r (sut/decide-reject-dispute ctx)]
+    (is (= :dispute-not-found (:reason accept-r)))
+    (is (= "d1" (:dispute-id accept-r)))
+    (is (= :dispute-not-found (:reason reject-r)))
+    (is (= "d1" (:dispute-id reject-r)))))
+
 (deftest idempotent-replay
   (let [prior-open {:outcome :opened :dispute-id "d1"}
         prior-review {:outcome :under-review :dispute-id "d1"}
