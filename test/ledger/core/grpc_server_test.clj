@@ -95,3 +95,95 @@
                             :currency "BRL"})]
     (is (= "declined" (:outcome res)))
     (is (= "insufficient_limit" (:reason res)))))
+
+(defn- seed-payload []
+  {:customer_id "c1"
+   :account_id "a1"
+   :billing_day 5
+   :cards [{:card_id "card-1"
+            :credit_limit 3000
+            :last4 "9999"
+            :token "t"}]})
+
+(defn- seed-service! [service]
+  (post-json service "/v1/seed" (seed-payload)))
+
+(deftest auth-clear-settle-http
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (let [auth-req {:event_id "e-auth"
+                    :account_id "a1"
+                    :card_id "card-1"
+                    :amount 1000
+                    :currency "BRL"
+                    :merchant_name "Shop"
+                    :auth_id "e-auth"}
+          [_ auth-res] (post-json service "/v1/apply-auth" auth-req)
+          clear-req {:event_id "e-clear"
+                     :account_id "a1"
+                     :card_id "card-1"
+                     :auth_id "e-auth"
+                     :amount 1000
+                     :currency "BRL"}
+          [s1 clear-res] (post-json service "/v1/apply-clear" clear-req)
+          [s2 clear-res2] (post-json service "/v1/apply-clear" clear-req)
+          settle-req {:event_id "e-settle"
+                      :account_id "a1"
+                      :card_id "card-1"
+                      :clear_id "e-clear"}
+          [s3 settle-res] (post-json service "/v1/apply-settle" settle-req)
+          [s4 settle-res2] (post-json service "/v1/apply-settle" settle-req)]
+      (is (= "authorized" (:outcome auth-res)))
+      (is (= 200 s1))
+      (is (= "cleared" (:outcome clear-res)))
+      (is (= "e-auth" (:auth_id clear-res)))
+      (is (= "e-clear" (:clear_id clear-res)))
+      (is (= clear-res clear-res2))
+      (is (= 200 s2))
+      (is (= 200 s3))
+      (is (= "settled" (:outcome settle-res)))
+      (is (= "e-clear" (:clear_id settle-res)))
+      (is (= "e-settle" (:settlement_id settle-res)))
+      (is (= settle-res settle-res2))
+      (is (= 200 s4)))))
+
+(deftest lifecycle-rejected-returns-200-with-snake-case-reason
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (let [[clear-status clear-res] (post-json service "/v1/apply-clear"
+                                              {:event_id "e-clear-miss"
+                                               :account_id "a1"
+                                               :card_id "card-1"
+                                               :auth_id "missing"
+                                               :amount 1000
+                                               :currency "BRL"})
+          [expire-status expire-res] (post-json service "/v1/apply-expire"
+                                                {:event_id "e-expire-miss"
+                                                 :account_id "a1"
+                                                 :card_id "card-1"
+                                                 :auth_id "missing"})]
+      (is (= 200 clear-status))
+      (is (= "rejected" (:outcome clear-res)))
+      (is (= "auth_not_found" (:reason clear-res)))
+      (is (= 200 expire-status))
+      (is (= "rejected" (:outcome expire-res)))
+      (is (= "auth_not_found" (:reason expire-res))))))
+
+(deftest expire-after-auth-http
+  (let [service (svc/create-service (mem/create-store))]
+    (seed-service! service)
+    (post-json service "/v1/apply-auth"
+               {:event_id "e-auth-exp"
+                :account_id "a1"
+                :card_id "card-1"
+                :amount 500
+                :currency "BRL"
+                :auth_id "e-auth-exp"})
+    (let [[status res] (post-json service "/v1/apply-expire"
+                                  {:event_id "e-expire"
+                                   :account_id "a1"
+                                   :card_id "card-1"
+                                   :auth_id "e-auth-exp"})]
+      (is (= 200 status))
+      (is (= "expired" (:outcome res)))
+      (is (= "e-auth-exp" (:auth_id res))))))

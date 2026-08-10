@@ -57,5 +57,35 @@
           (is (= 200 (:status r2)))
           (is (= "authorized" (get-in r1 [:body :outcome])))
           (is (= (:body r1) (:body r2)))))
+
+      (testing "auth clear settle lifecycle via live http-kit"
+        (let [auth-req {:event_id "e-it-lc-auth"
+                        :account_id "a1"
+                        :card_id "card-1"
+                        :amount 800
+                        :currency "BRL"
+                        :merchant_name "Lifecycle Shop"
+                        :auth_id "e-it-lc-auth"}
+              clear-req {:event_id "e-it-lc-clear"
+                         :account_id "a1"
+                         :card_id "card-1"
+                         :auth_id "e-it-lc-auth"
+                         :amount 800
+                         :currency "BRL"}
+              settle-req {:event_id "e-it-lc-settle"
+                          :account_id "a1"
+                          :card_id "card-1"
+                          :clear_id "e-it-lc-clear"}
+              auth-r (http-post-json port "/v1/apply-auth" auth-req)
+              clear-r (http-post-json port "/v1/apply-clear" clear-req)
+              settle-r (http-post-json port "/v1/apply-settle" settle-req)]
+          (is (= 200 (:status auth-r)))
+          (is (= "authorized" (get-in auth-r [:body :outcome])))
+          (is (= 200 (:status clear-r)))
+          (is (= "cleared" (get-in clear-r [:body :outcome])))
+          (is (= "e-it-lc-clear" (get-in clear-r [:body :clear_id])))
+          (is (= 200 (:status settle-r)))
+          (is (= "settled" (get-in settle-r [:body :outcome])))
+          (is (= "e-it-lc-clear" (get-in settle-r [:body :clear_id])))))
       (finally
         (stop :timeout 100)))))

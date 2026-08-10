@@ -57,4 +57,38 @@ if [[ "$R1" != "$R2" ]]; then
   exit 1
 fi
 
+echo "==> ApplyClear"
+R3=$(curl -sf -X POST "$BASE/v1/apply-clear" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "event_id": "e-smoke-clear",
+    "account_id": "a1",
+    "card_id": "card-1",
+    "auth_id": "e-smoke-1",
+    "amount": 1500,
+    "currency": "BRL"
+  }')
+echo "$R3"
+
+if [[ "$R3" != *"\"outcome\":\"cleared\""* ]]; then
+  echo "error: ApplyClear not cleared: $R3" >&2
+  exit 1
+fi
+
+echo "==> ApplySettle"
+R4=$(curl -sf -X POST "$BASE/v1/apply-settle" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "event_id": "e-smoke-settle",
+    "account_id": "a1",
+    "card_id": "card-1",
+    "clear_id": "e-smoke-clear"
+  }')
+echo "$R4"
+
+if [[ "$R4" != *"\"outcome\":\"settled\""* ]]; then
+  echo "error: ApplySettle not settled: $R4" >&2
+  exit 1
+fi
+
 echo "smoke ok"

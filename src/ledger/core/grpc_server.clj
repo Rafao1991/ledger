@@ -74,6 +74,51 @@
            :auth_id auth-id}
     reason (assoc :reason (csk/->snake_case_string reason))))
 
+(defn- apply-clear-request->domain
+  [{:keys [event-id account-id card-id auth-id amount currency clear-id]}]
+  (cond-> {:event-id event-id
+           :account-id account-id
+           :card-id card-id
+           :auth-id auth-id
+           :amount amount
+           :currency currency}
+    clear-id (assoc :clear-id clear-id)))
+
+(defn- clear-result->response
+  [{:keys [outcome auth-id clear-id reason]}]
+  (cond-> {:outcome (name outcome)}
+    auth-id (assoc :auth_id auth-id)
+    clear-id (assoc :clear_id clear-id)
+    reason (assoc :reason (csk/->snake_case_string reason))))
+
+(defn- apply-settle-request->domain
+  [{:keys [event-id account-id card-id clear-id settlement-id]}]
+  (cond-> {:event-id event-id
+           :account-id account-id
+           :card-id card-id
+           :clear-id clear-id}
+    settlement-id (assoc :settlement-id settlement-id)))
+
+(defn- settle-result->response
+  [{:keys [outcome clear-id settlement-id reason]}]
+  (cond-> {:outcome (name outcome)}
+    clear-id (assoc :clear_id clear-id)
+    settlement-id (assoc :settlement_id settlement-id)
+    reason (assoc :reason (csk/->snake_case_string reason))))
+
+(defn- apply-expire-request->domain
+  [{:keys [event-id account-id card-id auth-id]}]
+  {:event-id event-id
+   :account-id account-id
+   :card-id card-id
+   :auth-id auth-id})
+
+(defn- expire-result->response
+  [{:keys [outcome auth-id reason]}]
+  (cond-> {:outcome (name outcome)
+           :auth_id auth-id}
+    reason (assoc :reason (csk/->snake_case_string reason))))
+
 (defn make-handler
   [service]
   (fn [{:keys [uri request-method body]}]
@@ -88,6 +133,21 @@
         (let [req (parse-body body)
               result (svc/apply-auth! service (apply-auth-request->domain req))]
           (json-response 200 (auth-result->response result)))
+
+        [:post "/v1/apply-clear"]
+        (let [req (parse-body body)
+              result (svc/apply-clear! service (apply-clear-request->domain req))]
+          (json-response 200 (clear-result->response result)))
+
+        [:post "/v1/apply-settle"]
+        (let [req (parse-body body)
+              result (svc/apply-settle! service (apply-settle-request->domain req))]
+          (json-response 200 (settle-result->response result)))
+
+        [:post "/v1/apply-expire"]
+        (let [req (parse-body body)
+              result (svc/apply-expire! service (apply-expire-request->domain req))]
+          (json-response 200 (expire-result->response result)))
 
         (json-response 404 {:error "not found"}))
       (catch clojure.lang.ExceptionInfo e

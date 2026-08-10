@@ -6,6 +6,9 @@ option java_multiple_files = true;
 service LedgerCore {
   rpc Seed (SeedRequest) returns (SeedResponse);
   rpc ApplyAuth (ApplyAuthRequest) returns (ApplyAuthResponse);
+  rpc ApplyClear (ApplyClearRequest) returns (ApplyClearResponse);
+  rpc ApplySettle (ApplySettleRequest) returns (ApplySettleResponse);
+  rpc ApplyExpire (ApplyExpireRequest) returns (ApplyExpireResponse);
 }
 
 message SeedRequest {
@@ -36,6 +39,51 @@ message ApplyAuthRequest {
 
 message ApplyAuthResponse {
   string outcome = 1; // authorized | declined
+  string auth_id = 2;
+  string reason = 3;
+}
+
+message ApplyClearRequest {
+  string event_id = 1;
+  string account_id = 2;
+  string card_id = 3;
+  string auth_id = 4;
+  int64 amount = 5;
+  string currency = 6;
+  string clear_id = 7;
+}
+
+message ApplyClearResponse {
+  string outcome = 1; // cleared | rejected
+  string auth_id = 2;
+  string clear_id = 3;
+  string reason = 4;
+}
+
+message ApplySettleRequest {
+  string event_id = 1;
+  string account_id = 2;
+  string card_id = 3;
+  string clear_id = 4;
+  string settlement_id = 5;
+}
+
+message ApplySettleResponse {
+  string outcome = 1; // settled | rejected
+  string clear_id = 2;
+  string settlement_id = 3;
+  string reason = 4;
+}
+
+message ApplyExpireRequest {
+  string event_id = 1;
+  string account_id = 2;
+  string card_id = 3;
+  string auth_id = 4;
+}
+
+message ApplyExpireResponse {
+  string outcome = 1; // expired | rejected
   string auth_id = 2;
   string reason = 3;
 }
