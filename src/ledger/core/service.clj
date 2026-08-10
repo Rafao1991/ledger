@@ -1,6 +1,9 @@
 (ns ledger.core.service
   (:require [ledger.store.protocol :as store]
             [ledger.domain.auth :as auth]
+            [ledger.domain.clear :as clear]
+            [ledger.domain.settle :as settle]
+            [ledger.domain.expire :as expire]
             [ledger.core.locks :as locks]))
 
 (defn create-service
@@ -32,6 +35,74 @@
                                          (assoc card :facts (store/card-facts st card-id)))
                                  :prior-event-result nil))]
             (store/append-auth-result!
+             st
+             {:event-id event-id
+              :account-id account-id
+              :card-id card-id
+              :result decision})))))))
+
+(defn apply-clear!
+  [service {:keys [event-id account-id card-id auth-id] :as cmd}]
+  (locks/with-account-lock
+    (:locks service)
+    account-id
+    (fn []
+      (let [st (:store service)
+            prior (store/lookup-event st event-id)]
+        (if prior
+          prior
+          (let [open-auth (store/find-open-auth st card-id auth-id)
+                decision (clear/decide-clear
+                          (assoc cmd
+                                 :open-auth open-auth
+                                 :prior-event-result nil))]
+            (store/append-result!
+             st
+             {:event-id event-id
+              :account-id account-id
+              :card-id card-id
+              :result decision})))))))
+
+(defn apply-settle!
+  [service {:keys [event-id account-id card-id clear-id] :as cmd}]
+  (locks/with-account-lock
+    (:locks service)
+    account-id
+    (fn []
+      (let [st (:store service)
+            prior (store/lookup-event st event-id)]
+        (if prior
+          prior
+          (let [clear-fact (store/find-clear st card-id clear-id)
+                already-settled? (store/clear-already-settled? st card-id clear-id)
+                decision (settle/decide-settle
+                          (assoc cmd
+                                 :clear-fact clear-fact
+                                 :already-settled? already-settled?
+                                 :prior-event-result nil))]
+            (store/append-result!
+             st
+             {:event-id event-id
+              :account-id account-id
+              :card-id card-id
+              :result decision})))))))
+
+(defn apply-expire!
+  [service {:keys [event-id account-id card-id auth-id] :as cmd}]
+  (locks/with-account-lock
+    (:locks service)
+    account-id
+    (fn []
+      (let [st (:store service)
+            prior (store/lookup-event st event-id)]
+        (if prior
+          prior
+          (let [open-auth (store/find-open-auth st card-id auth-id)
+                decision (expire/decide-expire
+                          (assoc cmd
+                                 :open-auth open-auth
+                                 :prior-event-result nil))]
+            (store/append-result!
              st
              {:event-id event-id
               :account-id account-id
