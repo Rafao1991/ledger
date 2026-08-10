@@ -192,7 +192,12 @@
                 (throw e)))))))
 
     (append-auth-result! [this payload]
-      (p/append-result! this payload))))
+      (p/append-result! this payload))
+
+    (list-cards-by-account [_ _account-id] [])
+    (list-account-ids-for-customer [_ _customer-id] [])
+    (list-auth-ids-for-account [_ _account-id _opts] [])
+    (facts-for-auth [_ _card-id _auth-id] [])))
 
 (defn connect-mem [uri]
   (let [conn (d/connect uri)]

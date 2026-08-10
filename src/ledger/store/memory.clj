@@ -15,6 +15,50 @@
 (defn- find-fact [facts pred]
   (some #(when (pred %) %) facts))
 
+(defn- auth-status [all-facts auth-id]
+  (let [auth-facts (filter #(= auth-id (:auth-id %)) all-facts)
+        cleared-fact (some #(when (= :cleared (:fact-type %)) %) auth-facts)]
+    (cond
+      (and cleared-fact
+           (some #(and (= :settled (:fact-type %))
+                       (= (:clear-id cleared-fact) (:clear-id %)))
+                 all-facts))
+      :settled
+
+      (some #(= :declined (:fact-type %)) auth-facts) :declined
+      (some #(= :expired (:fact-type %)) auth-facts) :expired
+      (some #(= :voided (:fact-type %)) auth-facts) :voided
+      (some #(= :cleared (:fact-type %)) auth-facts) :cleared
+      (some #(= :authorized (:fact-type %)) auth-facts) :authorized
+      :else nil)))
+
+(defn- auth-ids-newest-first [facts]
+  (->> facts
+       (reduce (fn [acc f]
+                 (let [aid (:auth-id f)]
+                   (if (and aid (not (contains? (set acc) aid)))
+                     (conj acc aid)
+                     acc)))
+               [])
+       reverse))
+
+(defn- page-coll [coll {:keys [limit offset]}]
+  (cond->> coll
+    offset (drop offset)
+    limit (take limit)))
+
+(defn- facts-tied-to-auth [facts auth-id]
+  (let [clear-id (:clear-id (some #(when (and (= auth-id (:auth-id %))
+                                               (= :cleared (:fact-type %)))
+                                    %)
+                                  facts))]
+    (filter (fn [f]
+              (or (= auth-id (:auth-id f))
+                  (and clear-id
+                       (= clear-id (:clear-id f))
+                       (= :settled (:fact-type f)))))
+            facts)))
+
 (defn create-store []
   (let [state (atom {:accounts {} :cards {} :facts {} :events {}})]
     (reify p/FactStore
@@ -88,4 +132,35 @@
               result))))
 
       (append-auth-result! [this payload]
-        (p/append-result! this payload)))))
+        (p/append-result! this payload))
+
+      (list-cards-by-account [_ account-id]
+        (->> (:cards @state)
+             vals
+             (filter #(= account-id (:account-id %)))
+             vec))
+
+      (list-account-ids-for-customer [_ customer-id]
+        (->> (:accounts @state)
+             vals
+             (filter #(= customer-id (:customer-id %)))
+             (map :account-id)
+             vec))
+
+      (list-auth-ids-for-account [_ account-id {:keys [card-id status limit offset]}]
+        (let [card-ids (if card-id
+                         [card-id]
+                         (->> (:cards @state)
+                              vals
+                              (filter #(= account-id (:account-id %)))
+                              (map :card-id)))
+              all-facts (mapcat #(get-in @state [:facts %] []) card-ids)
+              auth-ids (->> (auth-ids-newest-first all-facts)
+                            (filter (fn [aid]
+                                      (or (nil? status)
+                                          (= status (auth-status all-facts aid)))))
+                            (#(page-coll % {:limit limit :offset offset})))]
+          (vec auth-ids)))
+
+      (facts-for-auth [_ card-id auth-id]
+        (vec (facts-tied-to-auth (get-in @state [:facts card-id] []) auth-id))))))
