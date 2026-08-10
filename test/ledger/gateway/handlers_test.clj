@@ -316,9 +316,51 @@
           (is (= "ledger.gateway.request" (:name span)))
           (is (= "/v1/me" (:http.route (:start-attrs span))))
           (is (= "get" (:http.method (:start-attrs span))))
+          (is (= :ok (:status (:end-attrs span))))
+          (is (= 200 (:http.status_code (:end-attrs span))))
           (is (pos? (count (atom-store/durations tel-store))))
           (is (= 1 (get-in (atom-store/counters tel-store)
-                            ["ledger_gateway_requests_total" {:status "200"}])))))
+                            ["ledger_gateway_requests_total"
+                             {:status_class "2xx" :http.route "/v1/me"}])))))
+      (finally
+        (tel/reset-current!)))))
+
+(deftest gateway-span-error-on-401
+  (let [tel-store (atom-store/create)]
+    (try
+      (tel/set-current! tel-store)
+      (rate-limit/reset-buckets!)
+      (with-redefs [auth/jwt-secret (constantly test-secret)]
+        (let [handler (handlers/make-handler)
+              [status _] (get-json handler "/v1/me")
+              span (first (atom-store/spans tel-store))]
+          (is (= 401 status))
+          (is (= :error (:status (:end-attrs span))))
+          (is (= 401 (:http.status_code (:end-attrs span))))
+          (is (= 1 (get-in (atom-store/counters tel-store)
+                            ["ledger_gateway_requests_total"
+                             {:status_class "4xx" :http.route "/v1/me"}])))))
+      (finally
+        (tel/reset-current!)))))
+
+(deftest gateway-span-error-on-403
+  (let [tel-store (atom-store/create)]
+    (try
+      (tel/set-current! tel-store)
+      (rate-limit/reset-buckets!)
+      (with-redefs [auth/jwt-secret (constantly test-secret)
+                    core/get-account (fn [_] {:status 200 :body {}})]
+        (let [handler (handlers/make-handler)
+              [status _] (get-json handler "/v1/account"
+                                   :authorization (customer-auth "acc-1")
+                                   :query-string "account_id=acc-2")
+              span (first (atom-store/spans tel-store))]
+          (is (= 403 status))
+          (is (= :error (:status (:end-attrs span))))
+          (is (= 403 (:http.status_code (:end-attrs span))))
+          (is (= 1 (get-in (atom-store/counters tel-store)
+                            ["ledger_gateway_requests_total"
+                             {:status_class "4xx" :http.route "/v1/account"}])))))
       (finally
         (tel/reset-current!)))))
 

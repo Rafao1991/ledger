@@ -170,6 +170,22 @@
       :else
       (error-response 404 "not found"))))
 
+(defn- status-class
+  [status]
+  (cond
+    (< status 200) "other"
+    (< status 300) "2xx"
+    (< status 400) "3xx"
+    (< status 500) "4xx"
+    :else "5xx"))
+
+(defn- gateway-span-end-attrs
+  [resp start-attrs]
+  (let [status (:status resp)]
+    (merge start-attrs
+           {:http.status_code status
+            :status (if (>= status 400) :error :ok)})))
+
 (defn make-handler
   []
   (fn [{:keys [request-method uri query-string headers body]}]
@@ -178,6 +194,7 @@
       "ledger.gateway.request"
       {:http.route uri :http.method (name request-method)}
       "ledger_gateway_request_duration_seconds"
+      gateway-span-end-attrs
       (fn []
         (let [resp (try
                      (let [claims (auth/authenticate (header headers "authorization"))]
@@ -195,5 +212,6 @@
                      (catch Exception e
                        (error-response 500 (.getMessage e))))]
           (tel/inc-counter! (tel/current) "ledger_gateway_requests_total"
-                            {:status (str (:status resp))})
+                            {:status_class (status-class (:status resp))
+                             :http.route uri})
           resp)))))

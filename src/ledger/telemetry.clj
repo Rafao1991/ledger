@@ -9,22 +9,28 @@
   (set-gauge! [this name value attrs]))
 
 (defn with-span!
-  "Execute body inside a span. Records duration metric name if provided."
-  [tel span-name attrs duration-metric f]
-  (let [span (start-span! tel span-name attrs)
-        t0 (System/nanoTime)]
-    (try
-      (let [ret (f)]
-        (end-span! tel span (merge attrs {:status :ok}))
-        ret)
-      (catch Exception e
-        (end-span! tel span (merge attrs {:status :error :error (.getMessage e)}))
-        (throw e))
-      (finally
-        (when duration-metric
-          (record-duration-ms! tel duration-metric
-                               (/ (double (- (System/nanoTime) t0)) 1e6)
-                               attrs))))))
+  "Execute body inside a span. Records duration metric name if provided.
+  Optional end-attrs-fn: (fn [result start-attrs] end-attrs) derives end-span attrs from body result."
+  ([tel span-name attrs duration-metric f]
+   (with-span! tel span-name attrs duration-metric nil f))
+  ([tel span-name attrs duration-metric end-attrs-fn f]
+   (let [span (start-span! tel span-name attrs)
+         t0 (System/nanoTime)]
+     (try
+       (let [ret (f)
+             end-attrs (if end-attrs-fn
+                         (end-attrs-fn ret attrs)
+                         (merge attrs {:status :ok}))]
+         (end-span! tel span end-attrs)
+         ret)
+       (catch Exception e
+         (end-span! tel span (merge attrs {:status :error :error (.getMessage e)}))
+         (throw e))
+       (finally
+         (when duration-metric
+           (record-duration-ms! tel duration-metric
+                                (/ (double (- (System/nanoTime) t0)) 1e6)
+                                attrs)))))))
 
 (def ^:private telemetry-instance (volatile! nil))
 
