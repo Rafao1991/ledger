@@ -29,7 +29,8 @@
      :last4 last4
      :token token}))
 
-(defn- entity->fact [{:fact/keys [type auth-id clear-id settlement-id event-id amount status reason]}]
+(defn- entity->fact [{:fact/keys [type auth-id clear-id settlement-id event-id amount status reason
+                                  card-id dispute-id statement-id account-id]}]
   (cond-> {:fact-type type
            :auth-id auth-id}
     clear-id (assoc :clear-id clear-id)
@@ -37,10 +38,15 @@
     event-id (assoc :event-id event-id)
     amount (assoc :amount amount)
     status (assoc :status status)
-    reason (assoc :reason reason)))
+    reason (assoc :reason reason)
+    card-id (assoc :card-id card-id)
+    dispute-id (assoc :dispute-id dispute-id)
+    statement-id (assoc :statement-id statement-id)
+    account-id (assoc :account-id account-id)))
 
 (defn- fact->tx [fact-id account-id card-id
-                 {:keys [fact-type auth-id clear-id settlement-id event-id amount status reason]}]
+                 {:keys [fact-type auth-id clear-id settlement-id event-id amount status reason]
+                  :as fact}]
   (cond-> {:fact/id fact-id
            :fact/type fact-type
            :fact/account [:account/id account-id]
@@ -51,7 +57,11 @@
     event-id (assoc :fact/event-id event-id)
     amount (assoc :fact/amount amount)
     status (assoc :fact/status status)
-    reason (assoc :fact/reason reason)))
+    reason (assoc :fact/reason reason)
+    (:card-id fact) (assoc :fact/card-id (:card-id fact))
+    (:dispute-id fact) (assoc :fact/dispute-id (:dispute-id fact))
+    (:statement-id fact) (assoc :fact/statement-id (:statement-id fact))
+    (:account-id fact) (assoc :fact/account-id (:account-id fact))))
 
 (defn- pull-fact [db card-id query second-arg]
   (some-> (d/q query db card-id second-arg) entity->fact))
@@ -105,6 +115,67 @@
   (cond->> coll
     offset (drop offset)
     limit (take limit)))
+
+(def ^:private active-dispute-statuses #{:open :under-review})
+
+(defn- find-fact [facts pred]
+  (some #(when (pred %) %) facts))
+
+(defn- dispute-delta
+  "Derives the dispute upsert fields from an append-result! payload/result pair.
+   Only success transitions carry :dispute-patch; rejects are ignored here."
+  [{:keys [account-id card-id]} result]
+  (when-let [patch (:dispute-patch result)]
+    (let [opened-fact (find-fact (:facts-to-append result)
+                                  #(= :dispute-opened (:fact-type %)))]
+      (cond-> {:dispute-id (:dispute-id result)}
+        account-id (assoc :account-id account-id)
+        card-id (assoc :card-id card-id)
+        opened-fact (merge (select-keys opened-fact [:clear-id :auth-id :amount]))
+        true (merge patch)))))
+
+(defn- entity->dispute [{:dispute/keys [id account-id card-id clear-id auth-id amount status]}]
+  (when id
+    (cond-> {:dispute-id id}
+      account-id (assoc :account-id account-id)
+      card-id (assoc :card-id card-id)
+      clear-id (assoc :clear-id clear-id)
+      auth-id (assoc :auth-id auth-id)
+      amount (assoc :amount amount)
+      status (assoc :status status))))
+
+(defn- dispute->tx [dispute-map]
+  (let [{:keys [dispute-id account-id card-id clear-id auth-id amount status]} dispute-map]
+    (cond-> {:dispute/id dispute-id}
+      account-id (assoc :dispute/account-id account-id)
+      card-id (assoc :dispute/card-id card-id)
+      clear-id (assoc :dispute/clear-id clear-id)
+      auth-id (assoc :dispute/auth-id auth-id)
+      amount (assoc :dispute/amount amount)
+      status (assoc :dispute/status status))))
+
+(defn- entity->statement [{:statement/keys [payload]}]
+  (when payload
+    (edn/read-string payload)))
+
+(defn- statement->tx [statement-map]
+  {:statement/id (:statement-id statement-map)
+   :statement/account-id (:account-id statement-map)
+   :statement/status (:status statement-map)
+   :statement/total-due (:total-due statement-map)
+   :statement/payload (pr-str statement-map)})
+
+(defn- last-close-index [facts]
+  (->> facts
+       (map-indexed vector)
+       (filter #(= :statement-closed (:fact-type (second %))))
+       last
+       first))
+
+(defn- enrich-cleared [fact card-id]
+  (if (= :cleared (:fact-type fact))
+    (assoc fact :card-id card-id)
+    fact))
 
 (defn- facts-tied-to-auth [facts auth-id]
   (let [clear-id (:clear-id (some #(when (and (= auth-id (:auth-id %))
@@ -240,30 +311,40 @@
                       (d/pull (d/db conn) '[*] [:event/id event-id]))]
         prior
         (let [db (d/db conn)
+              card-ids (if card-id
+                         [card-id]
+                         (card-ids-for-account db account-id))
               held-delta (get-in result [:card-projection-patch :held-delta] 0)
               open-balance-delta (get-in result [:card-projection-patch :open-balance-delta] 0)
-              card-pull (d/pull db '[:card/held :card/open-balance] [:card/id card-id])
-              new-held (+ (or (:card/held card-pull) 0) held-delta)
-              new-open-balance (+ (or (:card/open-balance card-pull) 0) open-balance-delta)
               facts (:facts-to-append result)
-              fact-txs (map-indexed
-                        (fn [idx fact]
-                          (fact->tx (str event-id "-fact-" idx)
-                                    account-id
-                                    card-id
-                                    fact))
-                        facts)
-              patch-txs (auth-patch-txs db card-id (:auth-patches result))
+              per-card-txs (mapcat
+                            (fn [cid]
+                              (let [card-pull (d/pull db '[:card/held :card/open-balance] [:card/id cid])
+                                    new-held (+ (or (:card/held card-pull) 0) held-delta)
+                                    new-open-balance (+ (or (:card/open-balance card-pull) 0) open-balance-delta)
+                                    fact-txs (map-indexed
+                                              (fn [idx fact]
+                                                (fact->tx (str event-id "-fact-" idx "-" cid)
+                                                          account-id
+                                                          cid
+                                                          fact))
+                                              facts)
+                                    patch-txs (auth-patch-txs db cid (:auth-patches result))
+                                    card-tx {:card/id cid
+                                             :card/held new-held
+                                             :card/open-balance new-open-balance}]
+                                (into [card-tx] (concat patch-txs fact-txs))))
+                            card-ids)
               event-tx (cond-> {:event/id event-id
                                 :event/outcome (:outcome result)
                                 :event/payload (pr-str result)}
                          (:auth-id result) (assoc :event/auth-id (:auth-id result))
                          (:reason result) (assoc :event/reason (:reason result)))
-              card-tx {:card/id card-id
-                       :card/held new-held
-                       :card/open-balance new-open-balance}]
+              ddelta (dispute-delta {:account-id account-id :card-id card-id} result)
+              dispute-tx (when ddelta [(dispute->tx ddelta)])
+              statement-tx (when-let [statement (:statement result)] [(statement->tx statement)])]
           (try
-            @(d/transact conn (into [event-tx card-tx] (concat patch-txs fact-txs)))
+            @(d/transact conn (into [event-tx] (concat per-card-txs dispute-tx statement-tx)))
             result
             (catch Exception e
               (if-let [stored (event->result
@@ -308,7 +389,83 @@
         (vec auth-ids)))
 
     (facts-for-auth [_ card-id auth-id]
-      (vec (facts-tied-to-auth (card-facts-by-tx (d/db conn) card-id) auth-id)))))
+      (vec (facts-tied-to-auth (card-facts-by-tx (d/db conn) card-id) auth-id)))
+
+    (find-clear-by-id [_ account-id clear-id]
+      (let [db (d/db conn)
+            card-ids (card-ids-for-account db account-id)]
+        (some (fn [cid]
+                (when-let [f (find-fact (card-facts-by-tx db cid)
+                                         #(and (= :cleared (:fact-type %))
+                                               (= clear-id (:clear-id %))))]
+                  {:card-id cid :clear-fact f}))
+              card-ids)))
+
+    (auth-status-for-clear [_ card-id clear-id]
+      (let [facts (card-facts-by-tx (d/db conn) card-id)]
+        (when (find-fact facts #(and (= :cleared (:fact-type %))
+                                      (= clear-id (:clear-id %))))
+          (if (find-fact facts #(and (= :settled (:fact-type %))
+                                     (= clear-id (:clear-id %))))
+            :settled
+            :cleared))))
+
+    (find-active-dispute-for-clear [_ account-id clear-id]
+      (->> (d/q '[:find (pull ?d [*])
+                  :in $ ?account-id ?clear-id
+                  :where
+                  [?d :dispute/account-id ?account-id]
+                  [?d :dispute/clear-id ?clear-id]]
+                (d/db conn) account-id clear-id)
+           (map first)
+           (map entity->dispute)
+           (filter #(contains? active-dispute-statuses (:status %)))
+           first))
+
+    (get-dispute [_ dispute-id]
+      (entity->dispute (d/pull (d/db conn) '[*] [:dispute/id dispute-id])))
+
+    (list-disputes-by-account [_ account-id]
+      (->> (d/q '[:find (pull ?d [*])
+                  :in $ ?account-id
+                  :where
+                  [?d :dispute/account-id ?account-id]]
+                (d/db conn) account-id)
+           (map first)
+           (map entity->dispute)
+           vec))
+
+    (put-dispute! [_ dispute-map]
+      @(d/transact conn [(dispute->tx dispute-map)])
+      (entity->dispute (d/pull (d/db conn) '[*] [:dispute/id (:dispute-id dispute-map)])))
+
+    (open-period-facts [_ account-id]
+      (let [db (d/db conn)
+            card-ids (card-ids-for-account db account-id)]
+        (vec (mapcat
+              (fn [cid]
+                (let [facts (vec (card-facts-by-tx db cid))
+                      close-idx (last-close-index facts)
+                      open-facts (if close-idx (subvec facts (inc close-idx)) facts)]
+                  (map #(enrich-cleared % cid) open-facts)))
+              card-ids))))
+
+    (get-statement [_ statement-id]
+      (entity->statement (d/pull (d/db conn) '[*] [:statement/id statement-id])))
+
+    (list-statements-by-account [_ account-id]
+      (->> (d/q '[:find (pull ?s [*])
+                  :in $ ?account-id
+                  :where
+                  [?s :statement/account-id ?account-id]]
+                (d/db conn) account-id)
+           (map first)
+           (map entity->statement)
+           vec))
+
+    (put-statement! [_ statement-map]
+      @(d/transact conn [(statement->tx statement-map)])
+      statement-map)))
 
 (defn connect-mem [uri]
   (let [conn (d/connect uri)]
