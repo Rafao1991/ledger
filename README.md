@@ -32,7 +32,7 @@ Expected: worker logs 10 `ApplyAuth ok … outcome=authorized` (or `declined` on
 Simulator env (optional):
 
 | Variable | Default |
-|----------|---------|
+| ---------- | --------- |
 | `KAFKA_BOOTSTRAP` | `localhost:9092` |
 | `CORE_URL` | `http://localhost:50051` |
 | `ACCOUNT_ID` | `a1` |
