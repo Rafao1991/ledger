@@ -9,6 +9,7 @@ import { NotFoundController } from './common/not-found.controller';
 import { DisputesController } from './disputes/disputes.controller';
 import { LedgerClientModule } from './ledger-client/ledger-client.module';
 import { MeController } from './me/me.controller';
+import { PaymentsController } from './payments/payments.controller';
 import { RateLimitGuard } from './rate-limit/rate-limit.guard';
 import { RateLimitService } from './rate-limit/rate-limit.service';
 import { StatementsController } from './statements/statements.controller';
@@ -23,6 +24,7 @@ import { TransactionsController } from './transactions/transactions.controller';
     TransactionsController,
     StatementsController,
     DisputesController,
+    PaymentsController,
     NotFoundController,
   ],
   providers: [
