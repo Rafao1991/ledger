@@ -1,0 +1,15 @@
+{:paths ["src"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.0"}
+        ledger/ledger-telemetry {:local/root "../../libs/ledger-telemetry"}
+        http-kit/http-kit {:mvn/version "2.8.0"}
+        org.clojure/data.json {:mvn/version "2.5.1"}
+        buddy/buddy-sign {:mvn/version "3.5.351"}}
+ :aliases
+ {:gateway {:main-opts ["-m" "ledger.gateway.main"]}
+  :mint-jwt {:main-opts ["-m" "ledger.gateway.mint-jwt"]}
+  :test {:extra-paths ["test"]
+         :extra-deps {ledger/ledger-app {:local/root "../ledger"}
+                      io.github.cognitect-labs/test-runner
+                      {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
+         :main-opts ["-m" "cognitect.test-runner"]
+         :exec-fn cognitect.test-runner.api/test}}}
