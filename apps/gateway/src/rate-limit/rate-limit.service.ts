@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 
 interface Bucket {
   tokens: number;
@@ -11,7 +11,7 @@ export type Clock = () => number;
 export class RateLimitService {
   private readonly buckets = new Map<string, Bucket>();
 
-  constructor(private readonly clock: Clock = Date.now) {}
+  constructor(@Optional() private readonly clock: Clock = Date.now) {}
 
   reset(): void {
     this.buckets.clear();
