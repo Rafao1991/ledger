@@ -1,90 +1,134 @@
 # Issuer Ledger
 
-Portfolio simulation of a credit-card **issuing bank** ledger.
+**English** · [Português](README.pt-BR.md)
 
-Design: `.superpowers/docs/specs/2026-08-09-issuer-ledger-design.md`
+Portfolio simulation of a **credit-card issuing bank ledger**: authorize → clear → settle (or expire), statements, payments, disputes, and a JWT-protected read/write API — with Kafka async paths, a single-writer Core, and local OpenTelemetry.
 
-## Plan 01 status
+## Why this project exists
 
-Auth hot path: Simulator → Kafka → Worker → Core (gRPC) → Datomic.
+This project started while preparing for a **Nubank hiring process**. Along the way I learned that Nubank’s stack centers on **Clojure + Datomic** — that sparked a deep dive into both. I then built this portfolio piece: a **credit-card issuer ledger** inspired by that world (event-driven apply, immutable facts, correctness under retry), not a clone of Nubank’s internals.
 
-## Plan 02 status
+Real issuing banks run a ledger that must stay correct under concurrency, retries, and scale. This repo is a **portfolio / learning system** that makes those concerns visible in a laptop-sized stack:
 
-Lifecycle hot path: Simulator publishes auth → clear → settle (or expire) on four Kafka topics; Worker dispatches each to Core `apply-*` endpoints.
+1. **Correctness first** — money formulas, idempotent event apply, and per-account serialization (no “double spend” when the same `eventId` is replayed).
+2. **Realistic shape** — async network events on Kafka; sync customer/ops API on a Gateway; Core as the only writer into the fact store.
+3. **Observable demo** — traces and metrics so you can see latency and availability under a named local load (not a fake “150M on one laptop” claim).
 
-## Dev
+It is **not** a production bank. Amounts are integer minor units (e.g. `100` = R$ 1.00 if currency is BRL). Storage defaults to in-memory Datomic for local runs.
 
-```bash
-make test
+## What it does (in one paragraph)
+
+You seed a customer/account/card with a credit limit. A **Simulator** (or scripts) publishes lifecycle events to **Kafka**. A **Worker** consumes them and calls **Core**, which appends facts and updates projections (`held`, `openBalance`, `available`). A **Gateway** exposes authenticated HTTP for reads (account, cards, transactions, statements, disputes) and some sync writes (payments, dispute workflow). Statement **close** stays async (Kafka → Worker → Core). Optional OpenTelemetry exports to Jaeger + Prometheus.
+
+## Architecture
+
+```text
+                    ┌─────────────┐
+   network-ish      │  Simulator  │  (or publish-*.sh / curl)
+   events           └──────┬──────┘
+                           │ Kafka topics
+                           ▼
+                    ┌─────────────┐
+                    │   Worker    │
+                    └──────┬──────┘
+                           │ HTTP JSON (Apply*, CloseStatement, …)
+                           ▼
+   Customer/Ops ──► ┌─────────────┐     ┌──────────────┐
+      JWT REST      │   Gateway   │────►│     Core     │──► FactStore
+                    └─────────────┘     │  (:50051)    │    (Datomic)
+                                        └──────────────┘
+                           │
+                     OTLP (optional)
+                           ▼
+              Collector → Jaeger + Prometheus
 ```
 
-## E2E smoke (Plan 01)
+| Component | Role | Default port |
+| --------- | ---- | ------------ |
+| **Core** | Single writer: seed, apply auth/clear/settle/expire, payments, disputes, statements | `50051` (HTTP JSON; gRPC stubs optional) |
+| **Worker** | Consumes Kafka → calls Core | — |
+| **Gateway** | Public JWT API (reads + payment/dispute writes). No auth/clear/settle/close routes | `8080` |
+| **Simulator** | Seeds + publishes demo traffic (`MODE=full`, `expire`, `statement-close`, `load-slo`, …) | — |
+| **Kafka** | Topics for auth / clear / settle / expire / statement-close | `9092` |
 
-Architecture: `.superpowers/docs/specs/2026-08-09-issuer-ledger-design.md`
+### Money projections (per card)
 
-Four terminals (or background jobs):
-
-```bash
-make compose-up    # Kafka on localhost:9092
-make run-core      # Core HTTP JSON on :50051
-make run-worker    # consumes ledger.auth.requested → Core ApplyAuth
-make run-sim       # seeds account/card, publishes 10 auths (amount 100)
+```text
+held[c]        = Σ open authorizations on card c
+openBalance[c] = Σ clears − Σ dispute_credits − Σ payments
+available[c]   = creditLimit[c] − held[c] − openBalance[c]
 ```
 
-Expected: worker logs 10 `ApplyAuth ok … outcome=authorized` (or `declined` once held exceeds limit); held ≈ Σ authorized open amounts.
-
-## E2E smoke (Plan 02 — full lifecycle)
-
-Same four terminals; default simulator mode is `full`:
-
-```bash
-make compose-up
-make run-core
-make run-worker    # consumes auth, clear, settle, expire topics
-make run-sim       # MODE=full: auth → clear → settle per event
-```
-
-For each authorized auth amount **A**:
+### Lifecycle balances (authorized amount A)
 
 | Stage | held | openBalance |
 | ----- | ---- | ----------- |
 | after auth | A | 0 |
 | after clear | 0 | A |
-| after settle | 0 | A (unchanged) |
+| after settle | 0 | A (unchanged; settle is recon/status) |
+| after expire (instead of clear) | 0 | 0 |
 
-`MODE=expire`: after each auth, simulator publishes expire instead of clear/settle (held returns to 0).
+## Prerequisites
 
-Simulator env (optional):
+- **JDK 21+** (Clojure runs on the JVM)
+- **Clojure CLI** (`clojure`) — [Install Clojure](https://clojure.org/guides/install_clojure)
+- **Docker** + Docker Compose (Kafka; optional telemetry stack)
+- **Make** (targets wrap common commands)
+- Optional: `protoc` + `protoc-gen-grpc-java` if you generate gRPC stubs (`./scripts/gen-proto.sh`)
 
-| Variable | Default |
-| ---------- | --------- |
-| `KAFKA_BOOTSTRAP` | `localhost:9092` |
-| `CORE_URL` | `http://localhost:50051` |
-| `ACCOUNT_ID` | `a1` |
-| `CARD_ID` | `card-1` |
-| `COUNT` | `10` |
-| `AMOUNT` | `100` |
-| `MODE` | `full` (`auth-only`, `expire`, `statement-close`) |
-| `CLEAR_DELAY_MS` | `200` when `MODE=full`; `0` if set explicitly |
-| `RATE_PER_SEC` | (burst) |
-| `SKIP_SEED` | `false` |
+## Quick start (full card lifecycle)
 
-## Core server (HTTP JSON fallback)
+Four terminals (or background jobs). Goal: auth → clear → settle for 10 events.
 
-Contract: `proto/ledger/v1/core.proto` (`ledger.v1.LedgerCore`). Until `protoc` stubs exist, Core exposes the same RPCs as **HTTP JSON on port 50051** (`POST /v1/seed`, `POST /v1/apply-auth`). Request/response bodies use **snake_case** keys matching the proto fields.
+```bash
+# 1) Kafka
+make compose-up
 
-Env:
+# 2) Core (HTTP JSON on :50051)
+make run-core
 
-- `LEDGER_DATOMIC_URI` — default `datomic:mem://ledger-core`
-- `LEDGER_CORE_PORT` — default `50051`
+# 3) Worker (consumes Kafka → Core)
+make run-worker
+
+# 4) Simulator (seeds account/card, publishes lifecycle)
+make run-sim
+```
+
+**Expect:** Worker logs ~10 `ApplyAuth ok … outcome=authorized` (later ones may `declined` once held exceeds limit), then clear/settle for authorized ones.
+
+Stop infra when done:
+
+```bash
+make compose-down   # tears down compose project (including volumes)
+```
+
+## Run the tests
+
+```bash
+make test
+```
+
+Tests are **offline** — no Kafka/collector required.
+
+---
+
+## How the pieces work
+
+### 1. Core (source of truth)
+
+Core owns the fact store and all mutating commands. Until gRPC codegen is wired in your environment, it exposes the same contract as **HTTP JSON** on port `50051` with **snake_case** bodies matching `proto/ledger/v1/core.proto`.
+
+| Env | Default | Purpose |
+| --- | ------- | ------- |
+| `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-core` | Store URI |
+| `LEDGER_CORE_PORT` | `50051` | Listen port |
 
 ```bash
 make run-core
-# other terminal:
 ./scripts/smoke-core.sh
 ```
 
-Manual curl:
+Manual seed + auth:
 
 ```bash
 curl -X POST http://localhost:50051/v1/seed -H 'Content-Type: application/json' -d \
@@ -94,49 +138,74 @@ curl -X POST http://localhost:50051/v1/apply-auth -H 'Content-Type: application/
   '{"event_id":"e1","account_id":"a1","card_id":"card-1","amount":1500,"currency":"BRL","merchant_name":"Shop","auth_id":"e1"}'
 ```
 
-Generate gRPC stubs (requires `protoc` + `protoc-gen-grpc-java`): `./scripts/gen-proto.sh`
+Generate stubs (optional): `./scripts/gen-proto.sh`
 
-## Gateway (Plan 03 — public read API)
+### 2. Worker + Kafka topics
 
-OAuth-style **Bearer JWT** on read-only routes. No write routes are mounted (no `/v1/seed`, `/v1/apply-*`, etc.).
+Worker maps topics → Core RPCs (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Bring Kafka up with `make compose-up` before `make run-worker`.
 
-### Env
+Default broker: `localhost:9092` (`KAFKA_BOOTSTRAP`).
+
+### 3. Simulator modes
+
+```bash
+make run-sim
+# or: MODE=expire make run-sim
+# or: MODE=statement-close make run-sim
+# or: MODE=load-slo make run-sim
+```
 
 | Variable | Default | Purpose |
 | -------- | ------- | ------- |
-| `GATEWAY_JWT_SECRET` | *(required)* | HS256 signing secret (must match mint script) |
-| `GATEWAY_PORT` | `8080` | Gateway listen port |
-| `CORE_URL` | `http://localhost:50051` | Core HTTP base URL |
-| `GATEWAY_RATE_PER_MIN` | `120` | Per-`sub` token bucket limit |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker |
+| `CORE_URL` | `http://localhost:50051` | Seed / Core HTTP |
+| `ACCOUNT_ID` | `a1` | Demo account |
+| `CARD_ID` | `card-1` | Demo card |
+| `COUNT` | `10` | Events (auth modes) |
+| `AMOUNT` | `100` | Minor units |
+| `MODE` | `full` | `auth-only` · `full` · `expire` · `statement-close` · `load-slo` |
+| `CLEAR_DELAY_MS` | `200` when `MODE=full` | Delay between lifecycle steps |
+| `RATE_PER_SEC` | (burst) | Optional rate limit |
+| `SKIP_SEED` | `false` | Skip Core seed |
 
-Mint script env (optional): `JWT_SUB` (default `c1`), `JWT_ACCOUNT_ID` (default `a1`), `JWT_ROLES` (default `customer`; comma-separated, e.g. `ops` or `customer,ops`).
+`MODE=full`: auth → clear → settle per event.  
+`MODE=expire`: auth → expire (held returns to 0).  
+`MODE=statement-close`: publish close request (prefer `SKIP_SEED=true` if balances already exist — reseeding wipes projections).
 
-### Run
+### 4. Gateway (public API)
+
+Read-only-ish public surface with JWT. **No** public `/v1/seed` or `/v1/apply-*`. Sync writes: payments + disputes. Statement close is **not** exposed (async only).
+
+| Env | Default | Purpose |
+| --- | ------- | ------- |
+| `GATEWAY_JWT_SECRET` | *(required)* | HS256 secret (must match mint script) |
+| `GATEWAY_PORT` | `8080` | Listen port |
+| `CORE_URL` | `http://localhost:50051` | Core base URL |
+| `GATEWAY_RATE_PER_MIN` | `120` | Per JWT `sub` rate limit |
 
 ```bash
-make compose-up    # optional; gateway talks HTTP to Core
-make run-core      # seed data first (see Core section)
+make run-core
 export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway   # http://localhost:8080
+make run-gateway
 ```
 
-### Mint demo token (HS256)
+Mint a demo token:
 
 ```bash
 export GATEWAY_JWT_SECRET=dev-secret
 TOKEN=$(./scripts/mint-demo-jwt.sh)
-# or: clojure -M:mint-jwt
+# optional: JWT_SUB=c1 JWT_ACCOUNT_ID=a1 JWT_ROLES=customer
+# ops: JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh
 ```
 
-Ops token for another account:
+| Role | `account_id` resolution |
+| ---- | ----------------------- |
+| `customer` | Always JWT claim `account_id`; **403** if query differs |
+| `ops` | Query `?account_id=` or claim; **403** if neither |
 
-```bash
-JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh
-```
+Missing/invalid Bearer → **401**. Rate limit → **429**.
 
-### curl examples
-
-Seed Core first (`./scripts/smoke-core.sh` or manual `/v1/seed` above), then:
+Read examples (seed Core first):
 
 ```bash
 curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
@@ -144,56 +213,15 @@ curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
 curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
 ```
 
-### Authz
+### 5. Statements, payments, disputes
 
-| Role | `account_id` resolution |
-| ---- | ----------------------- |
-| `customer` | Always JWT claim `account_id`; **403** if `?account_id=` differs |
-| `ops` | `?account_id=` query param, or claim if omitted; **403** if neither |
-
-Missing/invalid Bearer → **401**. Rate limit per JWT `sub` → **429**.
-
-Keycloak is optional (`docker compose --profile oauth` has a commented service); HS256 demo tokens are enough for acceptance.
-
-## Plan 04 — statements, payments, disputes
-
-Statement **close** is async only: Simulator/script → Kafka `ledger.statement.close.requested` → Worker → Core `CloseStatement`. Gateway has **no** public close route (POST `/v1/close-statement` returns 404).
-
-Sync writes on Gateway: customer **payments** and **open dispute**; ops **review / accept / reject** disputes. Reads: statements and disputes.
-
-### E2E smoke (Plan 04)
-
-Five terminals (or background jobs):
+**Close** (async):
 
 ```bash
-make compose-up
-make run-core
-make run-worker    # includes ledger.statement.close.requested
-make run-gateway
-export GATEWAY_JWT_SECRET=dev-secret
-```
-
-Seed + lifecycle activity (auth/clear) via `./scripts/smoke-core.sh` or Plan 02 simulator, then:
-
-```bash
-# Close billing period (async)
+make compose-up && make run-core && make run-worker
+# activity first (smoke-core or MODE=full sim), then:
 MODE=statement-close ./scripts/publish-statement-close.sh
-# or: EVENT_ID=sc-1 ACCOUNT_ID=a1 MODE=statement-close make run-sim
 ```
-
-Worker should log `CloseStatement ok … outcome=closed`. List statements via Gateway (below).
-
-### Statement close publisher
-
-| Variable | Default |
-| -------- | ------- |
-| `MODE` | `statement-close` (via script) |
-| `EVENT_ID` | `sc-1` |
-| `ACCOUNT_ID` | `a1` |
-| `STATEMENT_ID` | (optional) |
-| `SKIP_SEED` | `true` |
-
-`SKIP_SEED` defaults to `true` here: seeding resets the card projections, so re-seeding before a close would wipe the very balances the statement summarizes. Pass `SKIP_SEED=false` to seed anyway.
 
 Kafka JSON shape:
 
@@ -201,163 +229,118 @@ Kafka JSON shape:
 {"eventId":"sc-1","accountId":"a1","occurredAt":"2026-08-10T18:00:00Z","producer":"simulator"}
 ```
 
-### Gateway curl — payments, disputes, statements
-
-Mint tokens (same as Plan 03):
+**Gateway writes** (after a **cleared** transaction exists — need a real `clear_id`):
 
 ```bash
 export GATEWAY_JWT_SECRET=dev-secret
+make run-gateway
 CUSTOMER_TOKEN=$(./scripts/mint-demo-jwt.sh)
 OPS_TOKEN=$(JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh)
-```
 
-After Core has a **cleared** transaction (`clear_id` from apply-clear):
-
-```bash
-# Customer payment (Idempotency-Key required)
 curl -s -X POST http://localhost:8080/v1/payments \
   -H "Authorization: Bearer $CUSTOMER_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: pay-demo-1" \
   -d '{"card_id":"card-1","amount":200}'
 
-# Customer open dispute (clear must be cleared/settled)
 curl -s -X POST http://localhost:8080/v1/disputes \
   -H "Authorization: Bearer $CUSTOMER_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: dispute-open-1" \
-  -d '{"card_id":"card-1","clear_id":"e-smoke-clear"}'
+  -d '{"card_id":"card-1","clear_id":"YOUR_CLEAR_ID"}'
 
-# Ops review → accept (customer gets 403 on review)
 curl -s -X POST "http://localhost:8080/v1/disputes/{dispute_id}/review?account_id=a1" \
   -H "Authorization: Bearer $OPS_TOKEN" \
   -H "Idempotency-Key: dispute-review-1"
 
-curl -s -X POST "http://localhost:8080/v1/disputes/{dispute_id}/accept?account_id=a1" \
-  -H "Authorization: Bearer $OPS_TOKEN" \
-  -H "Idempotency-Key: dispute-accept-1"
-
-# Statements (after async close)
 curl -s http://localhost:8080/v1/statements -H "Authorization: Bearer $CUSTOMER_TOKEN"
 curl -s http://localhost:8080/v1/disputes -H "Authorization: Bearer $CUSTOMER_TOKEN"
 ```
 
-Ops routes require JWT `roles` containing `ops`. Customer token cannot call `/disputes/{id}/review|accept|reject` (403).
+Dispute flow: open → review → accept | reject. Credit hits the ledger **only on accept**. Sync mutating routes require `Idempotency-Key`.
 
-## Plan 05 — Telemetry, SLOs, and scale story
-
-OpenTelemetry traces and metrics from Gateway, Core, and Worker export to a local **Collector → Jaeger + Prometheus** stack. Hybrid instrumentation: optional **Java agent** (HTTP/Kafka auto-instrumentation) plus manual business spans/metrics via `ledger.telemetry`.
-
-`make test` stays **offline** — no live collector required (atom/noop telemetry in tests).
-
-### Telemetry stack
+### 6. Telemetry & load (optional)
 
 ```bash
-make compose-telemetry-up   # Kafka + Collector :4317/:4318, Jaeger :16686, Prometheus :9090
-make fetch-otel-agent       # downloads tools/opentelemetry-javaagent.jar (gitignored)
-```
-
-| UI / endpoint | URL |
-| ------------- | --- |
-| Jaeger (traces) | http://localhost:16686 |
-| Prometheus (metrics) | http://localhost:9090 |
-
-Run services with OTLP export (agent + env wired in Makefile):
-
-```bash
-make run-core-otel          # OTEL_SERVICE_NAME=ledger-core
-make run-worker-otel        # OTEL_SERVICE_NAME=ledger-worker
-make run-gateway-otel       # OTEL_SERVICE_NAME=ledger-gateway
-```
-
-**Caution:** `make compose-telemetry-down` runs `docker compose --profile telemetry down -v`, which tears down the **entire** compose project — including **Kafka** — not only the telemetry profile services. Use `compose-up` again before worker/simulator runs.
-
-### E2E with telemetry (example)
-
-Six terminals (or background jobs):
-
-```bash
-make compose-telemetry-up
+make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
 make fetch-otel-agent
 make run-core-otel
 make run-worker-otel
 export GATEWAY_JWT_SECRET=dev-secret
 make run-gateway-otel
-./scripts/run-load-slo.sh     # or MODE=load-slo make run-sim
+./scripts/run-load-slo.sh   # or MODE=load-slo make run-sim
 ```
 
-After load: open Jaeger (service `ledger-core` / `ledger-worker` / `ledger-gateway`) and Prometheus → query metrics below.
+| UI | URL |
+| -- | --- |
+| Jaeger | <http://localhost:16686> |
+| Prometheus | <http://localhost:9090> |
 
-### Named load scenario (`MODE=load-slo`)
+**Caution:** `make compose-telemetry-down` runs `docker compose --profile telemetry down -v` and tears down the **whole** compose project (including Kafka).
 
-Seeds **N** accounts via Core `/v1/seed`, then publishes **auth → clear → settle** bursts per account. Summary prints `accounts`, `events`, `elapsedMs`.
-
-```bash
-# Quick smoke (default)
-./scripts/run-load-slo.sh
-
-# Heavier laptop run (raise toward 1k–10k for SLO measurement)
-ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh
-
-# Or directly:
-MODE=load-slo ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 make run-sim
-```
+Load knobs:
 
 | Variable | Default | Purpose |
 | -------- | ------- | ------- |
-| `ACCOUNTS` | `100` | Accounts to seed and drive |
-| `EVENTS_PER_ACCOUNT` | `5` | Lifecycle bursts per account |
-| `AMOUNT` | `100` | Minor units per event |
-| `CLEAR_DELAY_MS` | unset | Optional delay between lifecycle steps |
-| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker |
-| `CORE_URL` | `http://localhost:50051` | Seed target |
+| `ACCOUNTS` | `100` | Accounts to seed |
+| `EVENTS_PER_ACCOUNT` | `5` | auth→clear→settle bursts each |
+| `AMOUNT` | `100` | Minor units |
 
-### SLO table (honest demo SLA)
+Example heavier run: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh`
 
-Targets come from the parent design (§7). **Measured** values are filled after a real load run — see `.superpowers/docs/plans/acceptance/plan-05-acceptance.md` (Task 9). Numbers below apply only under the stated local scenario — **not** a production bank SLA.
+#### Demo SLOs (honest local targets)
 
-| SLO | Target | Measured | Signal |
-| --- | ------ | -------- | ------ |
-| Gateway availability (non-5xx) | ≥ 99% in demo window | *(see plan-05-acceptance)* | `ledger_gateway_requests_total` ratio |
-| Read p95 (statement / tx) | &lt; 300 ms unloaded; document under load | *(see plan-05-acceptance)* | `ledger_gateway_request_duration_seconds` |
-| Apply auth p95 | Document baseline + under load | *(see plan-05-acceptance)* | `ledger_core_apply_duration_seconds` |
-| Consumer lag | &lt; 30 s in named scenario | *(see plan-05-acceptance)* | `ledger_consumer_lag` / Kafka tooling |
-| Non-idempotent double-apply | 0 | *(see plan-05-acceptance)* | Replay same `eventId`; identical outcome |
+Not a production bank SLA. Measured numbers live in `.superpowers/docs/plans/acceptance/plan-05-acceptance.md`.
 
-**Consumer lag gauge (MVP):** Worker sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true offset lag. For real lag under load, use Kafka consumer-group tooling or Java-agent Kafka metrics until offset-based lag is wired.
+| SLO | Target | Signal |
+| --- | ------ | ------ |
+| Gateway availability (non-5xx) | ≥ 99% in demo window | `ledger_gateway_requests_total` |
+| Read p95 | &lt; 300 ms unloaded; document under load | `ledger_gateway_request_duration_seconds` |
+| Apply auth p95 | Document baseline + under load | `ledger_core_apply_duration_seconds` |
+| Consumer lag | &lt; 30 s in named scenario | `ledger_consumer_lag` / Kafka tooling |
+| Non-idempotent double-apply | 0 | Replay same `eventId` |
 
-### Prometheus query examples
-
-Core apply p95 (all commands):
+Example PromQL (Core apply p95):
 
 ```promql
 histogram_quantile(0.95, sum(rate(ledger_core_apply_duration_seconds_bucket[5m])) by (le))
 ```
 
-Gateway availability (non-5xx ratio):
+#### Scale narrative (~150M customers)
 
-```promql
-sum(rate(ledger_gateway_requests_total{status!~"5.."}[5m])) / sum(rate(ledger_gateway_requests_total[5m]))
+A laptop cannot host 150M accounts. The story is **partition design**: shard key = `accountId`; more Kafka partitions + Core/worker instances keyed by `hash(accountId)`. Local `MODE=load-slo` validates correctness and latency *shape*, not fleet capacity.
+
+---
+
+## Suggested learning path
+
+1. `make test` — domain + services without infra  
+2. Core only: `make run-core` + `./scripts/smoke-core.sh`  
+3. Full lifecycle: compose + core + worker + `make run-sim`  
+4. Gateway reads: mint JWT + curl `/v1/me`, `/v1/cards`  
+5. Plan 04: statement-close script + payment/dispute curls  
+6. Plan 05: telemetry profile + `run-load-slo.sh` + Jaeger/Prometheus  
+
+## Project layout (high level)
+
+```text
+src/ledger/
+  core/          # HTTP Core + main
+  domain/        # Pure decisions + projections
+  store/         # FactStore (memory + Datomic)
+  worker/        # Kafka consumers
+  simulator/     # Demo publisher
+  gateway/       # JWT public API
+  telemetry/     # OTel helpers
+proto/ledger/v1/ # LedgerCore contract
+scripts/         # smoke, JWT mint, statement-close, load, otel agent
+otel/            # Collector + Prometheus configs
+docker-compose.yml
 ```
 
-Gateway read p95:
+## Design docs
 
-```promql
-histogram_quantile(0.95, sum(rate(ledger_gateway_request_duration_seconds_bucket[5m])) by (le))
-```
+Detailed specs/plans (local, may be gitignored):
 
-Worker process p95 by topic:
-
-```promql
-histogram_quantile(0.95, sum(rate(ledger_worker_process_duration_seconds_bucket[5m])) by (le, topic))
-```
-
-### Scale to ~150M customers (design narrative)
-
-A laptop cannot host 150M accounts honestly. The scale story is **partition design**, not a full dataset:
-
-- **Shard key = `accountId`** — cards belong to an account; all hot-path writes serialize per account (Plan 01+ per-account lock).
-- **Horizontal scale** — more Kafka partitions and Core worker instances keyed by `hash(accountId)`; each partition owns a disjoint account set.
-- **Local `N`** (e.g. 1k–10k via `MODE=load-slo`) validates **correctness and latency shape**, not capacity. Throughput at 150M comes from partition count and fleet size — not a bigger single-node Datomic on a dev machine.
-
-Design: `.superpowers/docs/specs/2026-08-10-issuer-ledger-plan-05-design.md` §7–8. Acceptance measurements: `.superpowers/docs/plans/acceptance/plan-05-acceptance.md`.
+- Parent / roadmap notes under `.superpowers/docs/specs/` and `.superpowers/docs/plans/`
+- Acceptance checklists: `.superpowers/docs/plans/acceptance/`

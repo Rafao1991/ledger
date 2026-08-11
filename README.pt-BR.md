@@ -1,0 +1,346 @@
+# Issuer Ledger
+
+[English](README.md) · **Português**
+
+Simulação de portfólio de um **ledger de banco emissor de cartão de crédito**: authorize → clear → settle (ou expire), faturas, pagamentos, disputas e uma API JWT de leitura/escrita — com caminhos assíncronos no Kafka, Core como único escritor e OpenTelemetry local.
+
+## Por que este projeto existe
+
+Este projeto nasceu enquanto eu me preparava para um **processo seletivo do Nubank**. Nesse caminho descobri que o stack do Nubank gira em torno de **Clojure + Datomic** — isso me motivou a estudar os dois a fundo. Decidi então colocar no portfólio um **ledger de cartão de crédito (emissor)** inspirado nesse universo (apply orientado a eventos, fatos imutáveis, corretude sob retentativa), sem pretender ser um clone interno do Nubank.
+
+Bancos emissores de cartão precisam de um ledger **correto** sob concorrência, retentativas e escala. Este repositório é um **sistema de portfólio / aprendizado** que deixa esses cuidados visíveis num stack que cabe no laptop:
+
+1. **Corretude primeiro** — fórmulas de saldo, apply idempotente por `eventId`, serialização por conta (sem “gastar duas vezes” no replay).
+2. **Formato realista** — eventos de rede assíncronos no Kafka; API síncrona de cliente/ops no Gateway; Core como único escritor no fact store.
+3. **Demo observável** — traces e métricas sob uma carga local nomeada (sem fingir “150M de clientes numa máquina só”).
+
+**Não** é um banco de produção. Valores são inteiros em unidades menores (ex.: `100` = R$ 1,00 se a moeda for BRL). O storage padrão local é Datomic em memória.
+
+## O que faz (em um parágrafo)
+
+Você faz seed de cliente/conta/cartão com limite. O **Simulator** (ou scripts) publica eventos de ciclo de vida no **Kafka**. O **Worker** consome e chama o **Core**, que grava fatos e atualiza projeções (`held`, `openBalance`, `available`). O **Gateway** expõe HTTP autenticado para leituras (conta, cartões, transações, faturas, disputas) e algumas escritas síncronas (pagamentos, fluxo de disputa). O **fechamento de fatura** continua assíncrono (Kafka → Worker → Core). OpenTelemetry opcional exporta para Jaeger + Prometheus.
+
+## Arquitetura
+
+```text
+                    ┌─────────────┐
+   eventos de       │  Simulator  │  (ou publish-*.sh / curl)
+   rede             └──────┬──────┘
+                           │ tópicos Kafka
+                           ▼
+                    ┌─────────────┐
+                    │   Worker    │
+                    └──────┬──────┘
+                           │ HTTP JSON (Apply*, CloseStatement, …)
+                           ▼
+   Cliente/Ops ───► ┌─────────────┐     ┌──────────────┐
+      REST JWT      │   Gateway   │────►│     Core     │──► FactStore
+                    └─────────────┘     │  (:50051)    │    (Datomic)
+                                        └──────────────┘
+                           │
+                     OTLP (opcional)
+                           ▼
+              Collector → Jaeger + Prometheus
+```
+
+| Componente | Papel | Porta padrão |
+| ---------- | ----- | ------------ |
+| **Core** | Único escritor: seed, apply auth/clear/settle/expire, pagamentos, disputas, faturas | `50051` (HTTP JSON; gRPC opcional) |
+| **Worker** | Consome Kafka → chama Core | — |
+| **Gateway** | API pública JWT (leituras + pagamentos/disputas). Sem rotas de auth/clear/settle/close | `8080` |
+| **Simulator** | Seed + tráfego demo (`MODE=full`, `expire`, `statement-close`, `load-slo`, …) | — |
+| **Kafka** | Tópicos auth / clear / settle / expire / statement-close | `9092` |
+
+### Projeções de dinheiro (por cartão)
+
+```text
+held[c]        = Σ autorizações abertas no cartão c
+openBalance[c] = Σ clears − Σ dispute_credits − Σ payments
+available[c]   = creditLimit[c] − held[c] − openBalance[c]
+```
+
+### Saldos no ciclo (valor autorizado A)
+
+| Estágio | held | openBalance |
+| ------- | ---- | ----------- |
+| após auth | A | 0 |
+| após clear | 0 | A |
+| após settle | 0 | A (inalterado; settle é reconciliação/status) |
+| após expire (em vez de clear) | 0 | 0 |
+
+## Pré-requisitos
+
+- **JDK 21+** (Clojure roda na JVM)
+- **Clojure CLI** (`clojure`) — [Instalar Clojure](https://clojure.org/guides/install_clojure)
+- **Docker** + Docker Compose (Kafka; telemetria opcional)
+- **Make** (targets encapsulam os comandos comuns)
+- Opcional: `protoc` + `protoc-gen-grpc-java` para gerar stubs gRPC (`./scripts/gen-proto.sh`)
+
+## Início rápido (ciclo completo do cartão)
+
+Quatro terminais (ou jobs em background). Objetivo: auth → clear → settle em 10 eventos.
+
+```bash
+# 1) Kafka
+make compose-up
+
+# 2) Core (HTTP JSON em :50051)
+make run-core
+
+# 3) Worker (Kafka → Core)
+make run-worker
+
+# 4) Simulator (seed + publica ciclo de vida)
+make run-sim
+```
+
+**Esperado:** logs do Worker com ~10 `ApplyAuth ok … outcome=authorized` (depois pode aparecer `declined` se o held passar do limite), depois clear/settle nos autorizados.
+
+Encerrar infra:
+
+```bash
+make compose-down   # derruba o projeto compose (incluindo volumes)
+```
+
+## Testes
+
+```bash
+make test
+```
+
+Testes são **offline** — não precisam de Kafka/collector.
+
+---
+
+## Como cada peça funciona
+
+### 1. Core (fonte da verdade)
+
+O Core é dono do fact store e de todos os comandos que mutam estado. Enquanto o codegen gRPC não estiver no seu ambiente, o mesmo contrato aparece como **HTTP JSON** na porta `50051`, corpos em **snake_case** alinhados a `proto/ledger/v1/core.proto`.
+
+| Env | Padrão | Uso |
+| --- | ------ | --- |
+| `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-core` | URI do store |
+| `LEDGER_CORE_PORT` | `50051` | Porta |
+
+```bash
+make run-core
+./scripts/smoke-core.sh
+```
+
+Seed + auth manual:
+
+```bash
+curl -X POST http://localhost:50051/v1/seed -H 'Content-Type: application/json' -d \
+  '{"customer_id":"c1","account_id":"a1","billing_day":5,"cards":[{"card_id":"card-1","credit_limit":3000,"last4":"4242","token":"t"}]}'
+
+curl -X POST http://localhost:50051/v1/apply-auth -H 'Content-Type: application/json' -d \
+  '{"event_id":"e1","account_id":"a1","card_id":"card-1","amount":1500,"currency":"BRL","merchant_name":"Shop","auth_id":"e1"}'
+```
+
+Gerar stubs (opcional): `./scripts/gen-proto.sh`
+
+### 2. Worker + tópicos Kafka
+
+O Worker mapeia tópicos → RPCs do Core (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Suba o Kafka com `make compose-up` antes de `make run-worker`.
+
+Broker padrão: `localhost:9092` (`KAFKA_BOOTSTRAP`).
+
+### 3. Modos do Simulator
+
+```bash
+make run-sim
+# ou: MODE=expire make run-sim
+# ou: MODE=statement-close make run-sim
+# ou: MODE=load-slo make run-sim
+```
+
+| Variável | Padrão | Uso |
+| -------- | ------ | --- |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker |
+| `CORE_URL` | `http://localhost:50051` | Seed / HTTP do Core |
+| `ACCOUNT_ID` | `a1` | Conta demo |
+| `CARD_ID` | `card-1` | Cartão demo |
+| `COUNT` | `10` | Eventos (modos de auth) |
+| `AMOUNT` | `100` | Unidades menores |
+| `MODE` | `full` | `auth-only` · `full` · `expire` · `statement-close` · `load-slo` |
+| `CLEAR_DELAY_MS` | `200` quando `MODE=full` | Delay entre passos do ciclo |
+| `RATE_PER_SEC` | (burst) | Rate limit opcional |
+| `SKIP_SEED` | `false` | Pular seed no Core |
+
+`MODE=full`: auth → clear → settle por evento.  
+`MODE=expire`: auth → expire (held volta a 0).  
+`MODE=statement-close`: publica fechamento (prefira `SKIP_SEED=true` se já houver saldos — reseeding zera as projeções).
+
+### 4. Gateway (API pública)
+
+Superfície pública com JWT. **Sem** `/v1/seed` ou `/v1/apply-*` públicos. Escritas síncronas: pagamentos + disputas. Fechamento de fatura **não** é rota pública (só assíncrono).
+
+| Env | Padrão | Uso |
+| --- | ------ | --- |
+| `GATEWAY_JWT_SECRET` | *(obrigatório)* | Segredo HS256 (deve bater com o script de mint) |
+| `GATEWAY_PORT` | `8080` | Porta |
+| `CORE_URL` | `http://localhost:50051` | Base URL do Core |
+| `GATEWAY_RATE_PER_MIN` | `120` | Rate limit por `sub` do JWT |
+
+```bash
+make run-core
+export GATEWAY_JWT_SECRET=dev-secret
+make run-gateway
+```
+
+Mint de token demo:
+
+```bash
+export GATEWAY_JWT_SECRET=dev-secret
+TOKEN=$(./scripts/mint-demo-jwt.sh)
+# opcional: JWT_SUB=c1 JWT_ACCOUNT_ID=a1 JWT_ROLES=customer
+# ops: JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh
+```
+
+| Papel | Resolução de `account_id` |
+| ----- | ------------------------- |
+| `customer` | Sempre claim do JWT; **403** se a query for diferente |
+| `ops` | Query `?account_id=` ou claim; **403** se faltar os dois |
+
+Bearer inválido/ausente → **401**. Rate limit → **429**.
+
+Exemplos de leitura (faça seed no Core antes):
+
+```bash
+curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
+```
+
+### 5. Faturas, pagamentos e disputas
+
+**Fechar fatura** (assíncrono):
+
+```bash
+make compose-up && make run-core && make run-worker
+# atividade antes (smoke-core ou MODE=full no sim), depois:
+MODE=statement-close ./scripts/publish-statement-close.sh
+```
+
+Formato JSON no Kafka:
+
+```json
+{"eventId":"sc-1","accountId":"a1","occurredAt":"2026-08-10T18:00:00Z","producer":"simulator"}
+```
+
+**Escritas no Gateway** (depois de existir um clear real — use um `clear_id` válido):
+
+```bash
+export GATEWAY_JWT_SECRET=dev-secret
+make run-gateway
+CUSTOMER_TOKEN=$(./scripts/mint-demo-jwt.sh)
+OPS_TOKEN=$(JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh)
+
+curl -s -X POST http://localhost:8080/v1/payments \
+  -H "Authorization: Bearer $CUSTOMER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: pay-demo-1" \
+  -d '{"card_id":"card-1","amount":200}'
+
+curl -s -X POST http://localhost:8080/v1/disputes \
+  -H "Authorization: Bearer $CUSTOMER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: dispute-open-1" \
+  -d '{"card_id":"card-1","clear_id":"YOUR_CLEAR_ID"}'
+
+curl -s -X POST "http://localhost:8080/v1/disputes/{dispute_id}/review?account_id=a1" \
+  -H "Authorization: Bearer $OPS_TOKEN" \
+  -H "Idempotency-Key: dispute-review-1"
+
+curl -s http://localhost:8080/v1/statements -H "Authorization: Bearer $CUSTOMER_TOKEN"
+curl -s http://localhost:8080/v1/disputes -H "Authorization: Bearer $CUSTOMER_TOKEN"
+```
+
+Fluxo de disputa: open → review → accept | reject. Crédito no ledger **só no accept**. Rotas mutáveis síncronas exigem `Idempotency-Key`.
+
+### 6. Telemetria e carga (opcional)
+
+```bash
+make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
+make fetch-otel-agent
+make run-core-otel
+make run-worker-otel
+export GATEWAY_JWT_SECRET=dev-secret
+make run-gateway-otel
+./scripts/run-load-slo.sh   # ou MODE=load-slo make run-sim
+```
+
+| UI | URL |
+| -- | --- |
+| Jaeger | <http://localhost:16686> |
+| Prometheus | <http://localhost:9090> |
+
+**Cuidado:** `make compose-telemetry-down` roda `docker compose --profile telemetry down -v` e derruba o projeto compose **inteiro** (incluindo Kafka).
+
+Controles de carga:
+
+| Variável | Padrão | Uso |
+| -------- | ------ | --- |
+| `ACCOUNTS` | `100` | Contas para seed |
+| `EVENTS_PER_ACCOUNT` | `5` | bursts auth→clear→settle por conta |
+| `AMOUNT` | `100` | Unidades menores |
+
+Exemplo mais pesado: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh`
+
+#### SLOs de demo (alvos locais honestos)
+
+Não é SLA de banco de produção. Números medidos ficam em `.superpowers/docs/plans/acceptance/plan-05-acceptance.md`.
+
+| SLO | Alvo | Sinal |
+| --- | ---- | ----- |
+| Disponibilidade do Gateway (não-5xx) | ≥ 99% na janela de demo | `ledger_gateway_requests_total` |
+| Read p95 | &lt; 300 ms sem carga; documentar sob carga | `ledger_gateway_request_duration_seconds` |
+| Apply auth p95 | Documentar baseline + sob carga | `ledger_core_apply_duration_seconds` |
+| Consumer lag | &lt; 30 s no cenário nomeado | `ledger_consumer_lag` / tooling Kafka |
+| Double-apply não idempotente | 0 | Replay do mesmo `eventId` |
+
+Exemplo PromQL (Core apply p95):
+
+```promql
+histogram_quantile(0.95, sum(rate(ledger_core_apply_duration_seconds_bucket[5m])) by (le))
+```
+
+#### Narrativa de escala (~150M clientes)
+
+Um laptop não hospeda 150M de contas. A história é **design de partição**: shard key = `accountId`; mais partições Kafka + instâncias de Core/worker keyed por `hash(accountId)`. O `MODE=load-slo` local valida corretude e *formato* de latência, não capacidade de frota.
+
+---
+
+## Caminho sugerido para aprender
+
+1. `make test` — domínio + serviços sem infra  
+2. Só Core: `make run-core` + `./scripts/smoke-core.sh`  
+3. Ciclo completo: compose + core + worker + `make run-sim`  
+4. Leituras no Gateway: mint JWT + curl `/v1/me`, `/v1/cards`  
+5. Plan 04: script de statement-close + curls de pagamento/disputa  
+6. Plan 05: profile de telemetria + `run-load-slo.sh` + Jaeger/Prometheus  
+
+## Layout do projeto (visão geral)
+
+```text
+src/ledger/
+  core/          # HTTP Core + main
+  domain/        # Decisões puras + projeções
+  store/         # FactStore (memory + Datomic)
+  worker/        # Consumers Kafka
+  simulator/     # Publisher demo
+  gateway/       # API pública JWT
+  telemetry/     # Helpers OTel
+proto/ledger/v1/ # Contrato LedgerCore
+scripts/         # smoke, mint JWT, statement-close, load, otel agent
+otel/            # Configs Collector + Prometheus
+docker-compose.yml
+```
+
+## Docs de design
+
+Specs/plans detalhados (locais, podem estar gitignored):
+
+- Notas de parent / roadmap em `.superpowers/docs/specs/` e `.superpowers/docs/plans/`
+- Checklists de aceite: `.superpowers/docs/plans/acceptance/`
