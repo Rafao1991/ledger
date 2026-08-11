@@ -5,6 +5,9 @@ MODULES := libs/ledger-domain libs/ledger-store libs/ledger-telemetry apps/ledge
 gen-proto:
 	./scripts/gen-proto.sh
 
+gen-proto-ts:
+	cd apps/gateway && npm run gen-proto
+
 test: gen-proto
 	@for m in $(MODULES); do \
 		echo "==> $$m"; \
