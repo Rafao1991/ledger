@@ -343,18 +343,21 @@ Resumo em 6 passos — para o roteiro completo (HTTP vs gRPC, ajuste de carga, c
 
 ## Layout do projeto (visão geral)
 
+Cada módulo em `libs/`, `apps/` e `tools/` tem seu próprio `deps.edn`; o `deps.edn` da raiz é só um agregador fino para os comandos `make run-*` continuarem funcionando na raiz do repositório.
+
 ```text
-src/ledger/
-  core/          # HTTP Core + main
-  domain/        # Decisões puras + projeções
-  store/         # FactStore (memory + Datomic)
-  worker/        # Consumers Kafka
-  simulator/     # Publisher demo
-  gateway/       # API pública JWT
-  telemetry/     # Helpers OTel
-proto/ledger/v1/ # Contrato LedgerCore
-docs/            # Guias (aprendizado, HTTP vs gRPC, carga)
-scripts/         # smoke, mint JWT, statement-close, load, otel agent
-otel/            # Configs Collector + Prometheus
+libs/
+  ledger-domain/     # Decisões puras + projeções (sem IO)
+  ledger-store/      # FactStore (memory + Datomic)
+  ledger-telemetry/  # Helpers OTel (folha — sem dependência de domain/store)
+apps/
+  ledger/            # Core (HTTP + main) + Worker (consumer Kafka)
+  gateway/           # API pública JWT
+tools/
+  simulator/         # Publisher demo (ferramenta de dev, não app deployável)
+proto/ledger/v1/   # Contrato LedgerCore (compartilhado entre módulos)
+docs/              # Guias (aprendizado, HTTP vs gRPC, carga)
+scripts/           # smoke, mint JWT, statement-close, load, otel agent
+otel/              # Configs Collector + Prometheus
 docker-compose.yml
 ```

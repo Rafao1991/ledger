@@ -1,7 +1,12 @@
 .PHONY: test run-core run-worker run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-worker-otel run-gateway-otel
 
+MODULES := libs/ledger-domain libs/ledger-store libs/ledger-telemetry apps/ledger apps/gateway tools/simulator
+
 test:
-	clojure -X:test
+	@for m in $(MODULES); do \
+		echo "==> $$m"; \
+		(cd $$m && clojure -X:test) || exit 1; \
+	done
 
 compose-up:
 	docker compose up -d

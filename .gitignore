@@ -1,2 +1,3 @@
 tools/opentelemetry-javaagent.jar
 target/
+.cpcache/
