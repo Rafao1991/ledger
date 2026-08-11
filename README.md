@@ -261,6 +261,8 @@ Dispute flow: open → review → accept | reject. Credit hits the ledger **only
 
 ### 6. Telemetry & load (optional)
 
+Normal `make run-core` / `run-worker` / `run-gateway` work **without** the Java agent. Use `run-*-otel` when you want auto-instrumentation + OTLP export (agent pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**).
+
 ```bash
 make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
 make fetch-otel-agent
@@ -290,25 +292,41 @@ Example heavier run: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.
 
 #### Demo SLOs (honest local targets)
 
-Not a production bank SLA. Measured numbers live in `.superpowers/docs/plans/acceptance/plan-05-acceptance.md`.
+Not a production bank SLA. Numbers below apply only under the local `MODE=load-slo` scenario on your machine. Fill **Measured** after you run telemetry + load yourself.
 
-| SLO | Target | Signal |
-| --- | ------ | ------ |
-| Gateway availability (non-5xx) | ≥ 99% in demo window | `ledger_gateway_requests_total` |
-| Read p95 | &lt; 300 ms unloaded; document under load | `ledger_gateway_request_duration_seconds` |
-| Apply auth p95 | Document baseline + under load | `ledger_core_apply_duration_seconds` |
-| Consumer lag | &lt; 30 s in named scenario | `ledger_consumer_lag` / Kafka tooling |
-| Non-idempotent double-apply | 0 | Replay same `eventId` |
+| SLO | Target | Measured | Signal |
+| --- | ------ | -------- | ------ |
+| Gateway availability (non-5xx) | ≥ 99% in demo window | *(run `compose-telemetry-up` + load, then PromQL)* | `ledger_gateway_requests_total` |
+| Read p95 | &lt; 300 ms unloaded; document under load | *(same)* | `ledger_gateway_request_duration_seconds` |
+| Apply auth p95 | Document baseline + under load | *(same)* | `ledger_core_apply_duration_seconds` |
+| Consumer lag | &lt; 30 s in named scenario | MVP gauge only — see note | `ledger_consumer_lag` / Kafka tooling |
+| Non-idempotent double-apply | 0 | Covered by unit tests (`make test`) | Replay same `eventId` → identical outcome |
 
-Example PromQL (Core apply p95):
+**Consumer lag gauge (MVP):** Worker sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true Kafka offset lag. For real lag under load, use consumer-group tooling or Java-agent Kafka metrics.
+
+Example PromQL:
 
 ```promql
+# Core apply p95
 histogram_quantile(0.95, sum(rate(ledger_core_apply_duration_seconds_bucket[5m])) by (le))
+
+# Gateway availability (non-5xx ratio)
+sum(rate(ledger_gateway_requests_total{status!~"5.."}[5m])) / sum(rate(ledger_gateway_requests_total[5m]))
+
+# Gateway read p95
+histogram_quantile(0.95, sum(rate(ledger_gateway_request_duration_seconds_bucket[5m])) by (le))
+
+# Worker process p95 by topic
+histogram_quantile(0.95, sum(rate(ledger_worker_process_duration_seconds_bucket[5m])) by (le, topic))
 ```
 
 #### Scale narrative (~150M customers)
 
-A laptop cannot host 150M accounts. The story is **partition design**: shard key = `accountId`; more Kafka partitions + Core/worker instances keyed by `hash(accountId)`. Local `MODE=load-slo` validates correctness and latency *shape*, not fleet capacity.
+A laptop cannot host 150M accounts. The story is **partition design**:
+
+- **Shard key = `accountId`** — cards belong to an account; hot-path writes serialize per account.
+- **Horizontal scale** — more Kafka partitions and Core/worker instances keyed by `hash(accountId)`; each partition owns a disjoint account set.
+- **Local `N`** (e.g. 1k–10k via `MODE=load-slo`) validates **correctness and latency shape**, not capacity. Throughput at 150M comes from partition count and fleet size — not a bigger single-node Datomic on a dev machine.
 
 ---
 
@@ -318,8 +336,8 @@ A laptop cannot host 150M accounts. The story is **partition design**: shard key
 2. Core only: `make run-core` + `./scripts/smoke-core.sh`  
 3. Full lifecycle: compose + core + worker + `make run-sim`  
 4. Gateway reads: mint JWT + curl `/v1/me`, `/v1/cards`  
-5. Plan 04: statement-close script + payment/dispute curls  
-6. Plan 05: telemetry profile + `run-load-slo.sh` + Jaeger/Prometheus  
+5. Statements / payments / disputes: statement-close script + Gateway curls  
+6. Telemetry + load: `compose-telemetry-up` + `run-*-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
 
 ## Project layout (high level)
 
@@ -337,10 +355,3 @@ scripts/         # smoke, JWT mint, statement-close, load, otel agent
 otel/            # Collector + Prometheus configs
 docker-compose.yml
 ```
-
-## Design docs
-
-Detailed specs/plans (local, may be gitignored):
-
-- Parent / roadmap notes under `.superpowers/docs/specs/` and `.superpowers/docs/plans/`
-- Acceptance checklists: `.superpowers/docs/plans/acceptance/`
