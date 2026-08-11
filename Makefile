@@ -1,6 +1,6 @@
 .PHONY: test gen-proto run-core run-worker run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-worker-otel run-gateway-otel
 
-MODULES := libs/ledger-domain libs/ledger-store libs/ledger-telemetry apps/ledger apps/gateway tools/simulator
+MODULES := libs/ledger-domain libs/ledger-store libs/ledger-telemetry apps/ledger tools/simulator
 
 gen-proto:
 	./scripts/gen-proto.sh
@@ -13,6 +13,8 @@ test: gen-proto
 		echo "==> $$m"; \
 		(cd $$m && clojure -X:test) || exit 1; \
 	done
+	@echo "==> apps/gateway"
+	@(cd apps/gateway && npm test) || exit 1
 
 compose-up:
 	docker compose up -d
@@ -36,7 +38,7 @@ run-sim:
 	clojure -M:simulator
 
 run-gateway:
-	clojure -M:gateway
+	cd apps/gateway && npm run start
 
 fetch-otel-agent:
 	./scripts/fetch-otel-agent.sh

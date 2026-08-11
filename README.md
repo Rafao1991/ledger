@@ -75,6 +75,7 @@ available[c]   = creditLimit[c] − held[c] − openBalance[c]
 - **Docker** + Docker Compose (Kafka; optional telemetry stack)
 - **Make** (targets wrap common commands)
 - Required for `apps/ledger`: `protoc` + `protoc-gen-grpc-java` (`brew install protobuf protoc-gen-grpc-java`) — `make gen-proto` (or `make test`/`make run-core`, which depend on it) generates and compiles the gRPC stubs from `proto/ledger/v1/core.proto`.
+- `apps/gateway` (NestJS): Node.js ≥ 20, then `cd apps/gateway && npm install`. `npm run gen-proto` (or `npm run build`/`npm test`, which depend on it) generates TypeScript gRPC stubs from `proto/ledger/v1/core.proto` via `ts-proto` — requires `protoc` on `PATH` (see the `apps/ledger` prerequisite above).
 
 ## Quick start (full card lifecycle)
 
@@ -182,8 +183,9 @@ Read-only-ish public surface with JWT. **No** public `/v1/seed` or `/v1/apply-*`
 | --- | ------- | ------- |
 | `GATEWAY_JWT_SECRET` | *(required)* | HS256 secret (must match mint script) |
 | `GATEWAY_PORT` | `8080` | Listen port |
-| `CORE_URL` | `http://localhost:50051` | Core base URL |
 | `GATEWAY_RATE_PER_MIN` | `120` | Per JWT `sub` rate limit |
+
+- `LEDGER_CORE_GRPC_URL` — gRPC target for `apps/ledger`'s Core service (default `localhost:50052`). Replaces the old `CORE_URL` (HTTP) now that the Gateway is a gRPC client.
 
 ```bash
 make run-core
@@ -195,9 +197,8 @@ Mint a demo token:
 
 ```bash
 export GATEWAY_JWT_SECRET=dev-secret
-TOKEN=$(./scripts/mint-demo-jwt.sh)
-# optional: JWT_SUB=c1 JWT_ACCOUNT_ID=a1 JWT_ROLES=customer
-# ops: JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh
+TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
+# ops: TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub ops-1 --account-id a1 --roles ops)
 ```
 
 | Role | `account_id` resolution |
@@ -236,8 +237,8 @@ Kafka JSON shape:
 ```bash
 export GATEWAY_JWT_SECRET=dev-secret
 make run-gateway
-CUSTOMER_TOKEN=$(./scripts/mint-demo-jwt.sh)
-OPS_TOKEN=$(JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh)
+CUSTOMER_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
+OPS_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub ops-1 --account-id a1 --roles ops)
 
 curl -s -X POST http://localhost:8080/v1/payments \
   -H "Authorization: Bearer $CUSTOMER_TOKEN" \
@@ -345,7 +346,7 @@ Six-step summary — for the full walkthrough (HTTP vs gRPC, load tuning, termin
 
 ## Project layout (high level)
 
-Each module under `libs/`, `apps/`, and `tools/` has its own `deps.edn`; the root `deps.edn` is a thin aggregator so `make run-*` keeps working from the repo root.
+Each Clojure module under `libs/`, `apps/ledger`, and `tools/` has its own `deps.edn`; the root `deps.edn` is a thin aggregator so `make run-*` keeps working from the repo root. `apps/gateway` is a standalone Node/NestJS project with its own `package.json`.
 
 ```text
 libs/
@@ -354,7 +355,7 @@ libs/
   ledger-telemetry/  # OTel helpers (leaf — no domain/store dependency)
 apps/
   ledger/            # Core (HTTP + main) + Worker (Kafka consumer)
-  gateway/           # JWT public API
+  gateway/           # NestJS gateway (TypeScript, gRPC client to Core)
 tools/
   simulator/         # Demo publisher (dev tool, not a deployable app)
 proto/ledger/v1/   # LedgerCore contract (shared across modules)
