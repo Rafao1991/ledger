@@ -1,8 +1,11 @@
-.PHONY: test run-core run-worker run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-worker-otel run-gateway-otel
+.PHONY: test gen-proto run-core run-worker run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-worker-otel run-gateway-otel
 
 MODULES := libs/ledger-domain libs/ledger-store libs/ledger-telemetry apps/ledger apps/gateway tools/simulator
 
-test:
+gen-proto:
+	./scripts/gen-proto.sh
+
+test: gen-proto
 	@for m in $(MODULES); do \
 		echo "==> $$m"; \
 		(cd $$m && clojure -X:test) || exit 1; \
@@ -20,7 +23,7 @@ compose-telemetry-up:
 compose-telemetry-down:
 	docker compose --profile telemetry down -v
 
-run-core:
+run-core: gen-proto
 	clojure -M:core
 
 run-worker:

@@ -74,7 +74,7 @@ available[c]   = creditLimit[c] − held[c] − openBalance[c]
 - **Clojure CLI** (`clojure`) — [Instalar Clojure](https://clojure.org/guides/install_clojure)
 - **Docker** + Docker Compose (Kafka; telemetria opcional)
 - **Make** (targets encapsulam os comandos comuns)
-- Opcional: `protoc` + `protoc-gen-grpc-java` para gerar stubs gRPC (`./scripts/gen-proto.sh`)
+- Necessário para `apps/ledger`: `protoc` + `protoc-gen-grpc-java` (`brew install protobuf protoc-gen-grpc-java`) — `make gen-proto` (ou `make test`/`make run-core`, que dependem dele) gera e compila os stubs gRPC a partir de `proto/ledger/v1/core.proto`.
 
 ## Início rápido (ciclo completo do cartão)
 
@@ -122,6 +122,8 @@ O Core é dono do fact store e de todos os comandos que mutam estado. Enquanto o
 | --- | ------ | --- |
 | `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-core` | URI do store |
 | `LEDGER_CORE_PORT` | `50051` | Porta |
+
+- `LEDGER_CORE_GRPC_PORT` — porta do servidor gRPC real (padrão `50052`). Roda junto com a porta HTTP-JSON acima; Gateway e Worker ainda não a usam (Plans 08/09).
 
 ```bash
 make run-core
