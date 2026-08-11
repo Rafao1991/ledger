@@ -1,0 +1,56 @@
+import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
+import { ClientGrpc } from '@nestjs/microservices';
+import { of, throwError } from 'rxjs';
+import { LedgerClientService, scopedEventId } from './ledger-client.service';
+
+describe('scopedEventId', () => {
+  it('namespaces a key by account and command', () => {
+    expect(scopedEventId('acc-1', 'record-payment', 'idem-1')).toBe('acc-1:record-payment:idem-1');
+  });
+
+  it('is undefined without a key', () => {
+    expect(scopedEventId('acc-1', 'record-payment', undefined)).toBeUndefined();
+    expect(scopedEventId('acc-1', 'record-payment', '')).toBeUndefined();
+  });
+
+  it('does not collide across accounts or commands sharing the same key', () => {
+    expect(scopedEventId('acc-1', 'record-payment', 'shared')).not.toBe(scopedEventId('acc-2', 'record-payment', 'shared'));
+    expect(scopedEventId('acc-1', 'record-payment', 'shared')).not.toBe(scopedEventId('acc-1', 'open-dispute', 'shared'));
+  });
+});
+
+describe('LedgerClientService', () => {
+  function serviceWith(ledgerCore: Record<string, jest.Mock>): LedgerClientService {
+    const client = { getService: () => ledgerCore } as unknown as ClientGrpc;
+    const service = new LedgerClientService(client);
+    service.onModuleInit();
+    return service;
+  }
+
+  it('resolves a successful gRPC call', async () => {
+    const service = serviceWith({ getAccount: jest.fn().mockReturnValue(of({ accountId: 'a1' })) });
+    await expect(service.getAccount('a1')).resolves.toEqual({ accountId: 'a1' });
+  });
+
+  it('maps NOT_FOUND to a NotFoundException', async () => {
+    const service = serviceWith({ getAccount: jest.fn().mockReturnValue(throwError(() => ({ code: 5, details: 'account not found' }))) });
+    await expect(service.getAccount('missing')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('maps INVALID_ARGUMENT to a BadRequestException', async () => {
+    const service = serviceWith({
+      recordPayment: jest.fn().mockReturnValue(throwError(() => ({ code: 3, details: 'missing event id' }))),
+    });
+    await expect(service.recordPayment('', 'a1', 'card-1', 100)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('maps any other failure to a 502 HttpException', async () => {
+    const service = serviceWith({ getAccount: jest.fn().mockReturnValue(throwError(() => ({ code: 14 }))) });
+    const rejection = service.getAccount('a1');
+    await expect(rejection).rejects.toBeInstanceOf(HttpException);
+    await rejection.catch((e: HttpException) => {
+      expect(e.getStatus()).toBe(502);
+      expect(e.message).toBe('core request failed');
+    });
+  });
+});

@@ -1,0 +1,1 @@
+export const LEDGER_CORE_CLIENT = 'LEDGER_CORE_CLIENT';
