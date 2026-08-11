@@ -264,7 +264,7 @@ Dispute flow: open → review → accept | reject. Credit hits the ledger **only
 
 ### 6. Telemetry & load (optional)
 
-Normal `make run-core` / `run-worker` / `run-gateway` work **without** the Java agent. Use `run-*-otel` when you want auto-instrumentation + OTLP export (agent pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**).
+Normal `make run-core` / `run-worker` / `run-gateway` work **without** the Java agent. Use `run-core-otel` / `run-worker-otel` when you want auto-instrumentation + OTLP export (agent pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**). **Gateway OTel is deferred** — the NestJS Gateway has no OTel Node SDK wiring yet (a later plan), so `run-gateway-otel` just prints an error; run the plain `run-gateway` alongside the other two for now.
 
 ```bash
 make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
@@ -272,7 +272,7 @@ make fetch-otel-agent
 make run-core-otel
 make run-worker-otel
 export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway-otel
+make run-gateway             # Gateway OTel not wired yet — plain run for now
 ./scripts/run-load-slo.sh   # or MODE=load-slo make run-sim
 ```
 

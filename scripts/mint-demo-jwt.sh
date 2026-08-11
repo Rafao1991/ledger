@@ -28,5 +28,5 @@ if command -v jwt >/dev/null 2>&1; then
         printf "]"
       }')")"
 else
-  clojure -M:mint-jwt
+  (cd "$ROOT/apps/gateway" && npm run --silent mint-jwt -- --sub "$SUB" --account-id "$ACCOUNT_ID" --roles "$ROLES")
 fi

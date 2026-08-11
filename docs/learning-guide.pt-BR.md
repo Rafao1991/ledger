@@ -10,7 +10,7 @@ Cada passo prova **uma coisa só**. Só avance quando o passo anterior “passar
 
 ## HTTP vs gRPC — o que roda de verdade?
 
-**Resumo:** hoje quase tudo é **HTTP**. gRPC é o **contrato canônico** no `.proto`, mas o transporte que sobe no laptop é HTTP JSON espelhando esse contrato.
+**Resumo:** hoje quase tudo é **HTTP**, com uma exceção: **Gateway → Core agora roda gRPC de verdade** (o Gateway NestJS é um `ClientGrpc` do `@nestjs/microservices`, gerado via `ts-proto`). Nos demais caminhos, gRPC é o **contrato canônico** no `.proto`, mas o transporte que sobe no laptop é HTTP JSON espelhando esse contrato.
 
 ### O que roda hoje
 
@@ -20,7 +20,7 @@ Cada passo prova **uma coisa só**. Só avance quando o passo anterior “passar
 | **Worker** → **Core** (`:50051`) | **HTTP JSON** | Worker consome Kafka e chama `apply-auth`, `apply-clear`, etc. |
 | **Simulator** / scripts → **Core** (seed) | **HTTP JSON** | `POST /v1/seed` antes de publicar no Kafka |
 | Simulator → **Kafka** | mensagens Kafka (JSON) | auth / clear / settle / expire / statement-close |
-| Gateway → Core | **HTTP JSON** | Gateway repassa leituras e escritas síncronas |
+| Gateway → Core | **gRPC** | Gateway repassa leituras e escritas síncronas via stubs `ts-proto` gerados (`@nestjs/microservices` `ClientGrpc`) |
 
 Ao subir o Core você verá algo como *“Ledger Core HTTP JSON on http://0.0.0.0:50051”*. O namespace `ledger.core.grpc-server` implementa **HTTP** que espelha o serviço `LedgerCore` definido em `proto/ledger/v1/core.proto` — o nome é legado do contrato, não do transporte atual.
 
@@ -36,8 +36,8 @@ Ao subir o Core você verá algo como *“Ledger Core HTTP JSON on http://0.0.0.
 
 ```text
 Rede de cartão (auth/clear/settle)  →  Kafka (async)  →  Worker  →  Core HTTP
-Cliente/ops (saldo, fatura, disputa) →  Gateway HTTP JWT  →  Core HTTP
-gRPC                                 →  contrato + stubs opcionais; runtime = HTTP espelho
+Cliente/ops (saldo, fatura, disputa) →  Gateway HTTP JWT  →  Core gRPC
+gRPC                                 →  contrato canônico; fio real no Gateway → Core, espelho opcional nos demais
 ```
 
 A porta `50051` é a porta “clássica” de gRPC em muitos sistemas, mas **neste repositório ela serve HTTP JSON**.
@@ -338,11 +338,11 @@ Substitua `SEU_CLEAR_ID` por um ID de clear válido (obtido após um ciclo `full
 make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
 make fetch-otel-agent
 
-# Três terminais com auto-instrumentação
+# Dois terminais com auto-instrumentação (OTel do Gateway está postergado para um plano futuro — NestJS ainda não tem essa integração)
 make run-core-otel
 make run-worker-otel
 export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway-otel
+make run-gateway
 
 # Carga (comece leve)
 ACCOUNTS=10 EVENTS_PER_ACCOUNT=2 ./scripts/run-load-slo.sh
