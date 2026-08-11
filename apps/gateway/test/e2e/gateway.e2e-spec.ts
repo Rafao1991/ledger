@@ -6,7 +6,6 @@ import { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
-import { HttpExceptionFilter } from '../../src/common/http-exception.filter';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const TEST_SECRET = 'gateway-e2e-jwt-secret';
@@ -109,7 +108,6 @@ describe('Gateway e2e (real apps/ledger gRPC server)', () => {
 
     const { AppModule } = await import('../../src/app.module');
     app = await NestFactory.create(AppModule, { logger: false });
-    app.useGlobalFilters(new HttpExceptionFilter());
     await app.init();
   }, 90000);
 
