@@ -1,9 +1,11 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { HttpExceptionFilter } from './common/http-exception.filter';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
+  app.useGlobalFilters(new HttpExceptionFilter());
   const port = process.env.GATEWAY_PORT ? Number.parseInt(process.env.GATEWAY_PORT, 10) : 8080;
   await app.listen(port, '0.0.0.0');
   // eslint-disable-next-line no-console
