@@ -17,9 +17,13 @@
         stop-http! (apply http-server/start-server! service
                           (cond-> []
                             http-port (conj :port http-port)))
-        stop-grpc! (apply grpc-server/start-server! service
-                          (cond-> []
-                            grpc-port (conj :port grpc-port)))]
+        stop-grpc! (try
+                     (apply grpc-server/start-server! service
+                            (cond-> []
+                              grpc-port (conj :port grpc-port)))
+                     (catch Throwable t
+                       (stop-http! :timeout 100)
+                       (throw t)))]
     (println (str "Ledger Core HTTP JSON on http://0.0.0.0:"
                   (or http-port 50051)
                   " (proto contract: proto/ledger/v1/core.proto)"))
