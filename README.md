@@ -1,6 +1,6 @@
 # Issuer Ledger
 
-**English** · [Português](README.pt-BR.md)
+**English** · [Português](README.pt-BR.md) · [Learning guide (detailed)](docs/learning-guide.md)
 
 Portfolio simulation of a **credit-card issuing bank ledger**: authorize → clear → settle (or expire), statements, payments, disputes, and a JWT-protected read/write API — with Kafka async paths, a single-writer Core, and local OpenTelemetry.
 
@@ -332,6 +332,8 @@ A laptop cannot host 150M accounts. The story is **partition design**:
 
 ## Suggested learning path
 
+Six-step summary — for the full walkthrough (HTTP vs gRPC, load tuning, terminal-by-terminal commands, and success criteria), see the **[Learning guide](docs/learning-guide.md)**.
+
 1. `make test` — domain + services without infra  
 2. Core only: `make run-core` + `./scripts/smoke-core.sh`  
 3. Full lifecycle: compose + core + worker + `make run-sim`  
@@ -351,6 +353,7 @@ src/ledger/
   gateway/       # JWT public API
   telemetry/     # OTel helpers
 proto/ledger/v1/ # LedgerCore contract
+docs/            # Guides (learning path, HTTP vs gRPC, load)
 scripts/         # smoke, JWT mint, statement-close, load, otel agent
 otel/            # Collector + Prometheus configs
 docker-compose.yml

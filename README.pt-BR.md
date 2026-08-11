@@ -1,6 +1,6 @@
 # Issuer Ledger
 
-[English](README.md) · **Português**
+[English](README.md) · **Português** · [Guia de aprendizado (detalhado)](docs/learning-guide.pt-BR.md)
 
 Simulação de portfólio de um **ledger de banco emissor de cartão de crédito**: authorize → clear → settle (ou expire), faturas, pagamentos, disputas e uma API JWT de leitura/escrita — com caminhos assíncronos no Kafka, Core como único escritor e OpenTelemetry local.
 
@@ -332,6 +332,8 @@ Um laptop não hospeda 150M de contas. A história é **design de partição**:
 
 ## Caminho sugerido para aprender
 
+Resumo em 6 passos — para o roteiro completo (HTTP vs gRPC, ajuste de carga, comandos terminal a terminal e critérios de sucesso), veja o **[Guia de aprendizado](docs/learning-guide.pt-BR.md)**.
+
 1. `make test` — domínio + serviços sem infra  
 2. Só Core: `make run-core` + `./scripts/smoke-core.sh`  
 3. Ciclo completo: compose + core + worker + `make run-sim`  
@@ -351,6 +353,7 @@ src/ledger/
   gateway/       # API pública JWT
   telemetry/     # Helpers OTel
 proto/ledger/v1/ # Contrato LedgerCore
+docs/            # Guias (aprendizado, HTTP vs gRPC, carga)
 scripts/         # smoke, mint JWT, statement-close, load, otel agent
 otel/            # Configs Collector + Prometheus
 docker-compose.yml
