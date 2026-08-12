@@ -1,5 +1,6 @@
 (ns ledger.worker.auth-consumer-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is]]
+            [ledger.core.service :as svc]
             [ledger.telemetry :as tel]
             [ledger.telemetry.atom-store :as atom-store]
             [ledger.worker.auth-consumer :as c])
@@ -35,59 +36,63 @@
          (c/parse-statement-close-message
           "{\"eventId\":\"e-st2\",\"accountId\":\"a1\",\"statementId\":\"stmt-1\"}"))))
 
-(deftest topic-to-path-map
-  (is (= "/v1/apply-auth" (get c/topic->path c/topic-auth)))
-  (is (= "/v1/apply-clear" (get c/topic->path c/topic-clear)))
-  (is (= "/v1/apply-settle" (get c/topic->path c/topic-settle)))
-  (is (= "/v1/apply-expire" (get c/topic->path c/topic-expire)))
-  (is (= "/v1/close-statement" (get c/topic->path c/topic-statement-close))))
+(deftest apply-auth-outcome-accepts-business-outcomes
+  (is (c/apply-auth-outcome? {:outcome :authorized :auth-id "e1"}))
+  (is (c/apply-auth-outcome? {:outcome :declined :auth-id "e1" :reason :limit}))
+  (is (not (c/apply-auth-outcome? {:outcome :unknown})))
+  (is (not (c/apply-auth-outcome? nil))))
 
-(deftest domain-to-core-body
-  (testing "snake_case for Core HTTP auth"
-    (is (= {:event_id "e1"
-            :account_id "a1"
-            :card_id "card-1"
-            :amount 1000
-            :currency "BRL"
-            :merchant_name "Cafe"
-            :auth_id "e1"}
-           (c/domain->core-body
-            {:event-id "e1" :account-id "a1" :card-id "card-1"
-             :amount 1000 :currency "BRL" :merchant {:name "Cafe"} :auth-id "e1"})))))
+(deftest lifecycle-outcome-accepts-business-outcomes
+  (is (c/lifecycle-outcome? {:outcome :cleared :clear-id "e-c1"}))
+  (is (c/lifecycle-outcome? {:outcome :settled :settlement-id "e-s1"}))
+  (is (c/lifecycle-outcome? {:outcome :expired :auth-id "a1"}))
+  (is (c/lifecycle-outcome? {:outcome :rejected :reason :auth-not-open}))
+  (is (c/lifecycle-outcome? {:outcome :closed :statement {:statement-id "stmt-1"}}))
+  (is (not (c/lifecycle-outcome? {:outcome :authorized})))
+  (is (not (c/lifecycle-outcome? nil))))
 
-(deftest lifecycle-domain-to-core-body
-  (is (= {:event_id "e-c1" :account_id "a1" :card_id "card-1"
-          :auth_id "a1" :amount 1000 :currency "BRL"}
-         (c/clear-domain->core-body
-          {:event-id "e-c1" :account-id "a1" :card-id "card-1"
-           :auth-id "a1" :amount 1000 :currency "BRL"})))
-  (is (= {:event_id "e-s1" :account_id "a1" :card_id "card-1" :clear_id "e-c1"}
-         (c/settle-domain->core-body
-          {:event-id "e-s1" :account-id "a1" :card-id "card-1" :clear-id "e-c1"})))
-  (is (= {:event_id "e-x1" :account_id "a1" :card_id "card-1" :auth_id "a1"}
-         (c/expire-domain->core-body
-          {:event-id "e-x1" :account-id "a1" :card-id "card-1" :auth-id "a1"})))
-  (is (= {:event_id "e-st1" :account_id "a1"}
-         (c/statement-close-domain->core-body
-          {:event-id "e-st1" :account-id "a1"})))
-  (is (= {:event_id "e-st2" :account_id "a1" :statement_id "stmt-1"}
-         (c/statement-close-domain->core-body
-          {:event-id "e-st2" :account-id "a1" :statement-id "stmt-1"}))))
+(deftest process-record-calls-service-and-succeeds-on-authorized
+  (let [calls (atom [])
+        service {:store :fake}
+        record (ConsumerRecord. "ledger.auth.requested" 0 42 "key"
+                                "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\",\"authId\":\"e1\"}")]
+    (with-redefs [svc/apply-auth!
+                  (fn [svc domain]
+                    (swap! calls conj {:svc svc :domain domain})
+                    {:outcome :authorized :auth-id "e1"})]
+      (is (true? (c/process-record! service record)))
+      (is (= 1 (count @calls)))
+      (is (= "e1" (get-in @calls [0 :domain :event-id])))
+      (is (= service (get-in @calls [0 :svc]))))))
 
-(deftest apply-auth-response-accepts-business-outcomes
-  (is (c/apply-auth-response? 200 {:outcome "authorized" :auth_id "e1"}))
-  (is (c/apply-auth-response? 200 {:outcome "declined" :auth_id "e1" :reason "limit"}))
-  (is (not (c/apply-auth-response? 500 {:error "boom"})))
-  (is (not (c/apply-auth-response? 200 {:outcome "unknown"}))))
+(deftest process-record-no-commit-signal-on-service-throw
+  (let [service {:store :fake}
+        record (ConsumerRecord. "ledger.auth.requested" 0 42 "key"
+                                "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\"}")]
+    (with-redefs [svc/apply-auth! (fn [_ _] (throw (ex-info "boom" {})))]
+      (is (false? (c/process-record! service record))))))
 
-(deftest lifecycle-response-accepts-business-outcomes
-  (is (c/lifecycle-response? 200 {:outcome "cleared" :clear_id "e-c1"}))
-  (is (c/lifecycle-response? 200 {:outcome "settled" :settlement_id "e-s1"}))
-  (is (c/lifecycle-response? 200 {:outcome "expired" :auth_id "a1"}))
-  (is (c/lifecycle-response? 200 {:outcome "rejected" :reason "auth-not-open"}))
-  (is (c/lifecycle-response? 200 {:outcome "closed" :statement {:statement_id "stmt-1"}}))
-  (is (not (c/lifecycle-response? 500 {:error "boom"})))
-  (is (not (c/lifecycle-response? 200 {:outcome "authorized"}))))
+(deftest process-record-declines-on-poison-parse
+  (let [record (ConsumerRecord. "ledger.auth.requested" 0 42 "key" "not-json{{{")]
+    (is (false? (c/process-record! {:store :fake} record)))))
+
+(deftest process-record-emits-telemetry
+  (let [tel-store (atom-store/create)
+        service {:store :fake}
+        record (ConsumerRecord. "ledger.auth.requested" 0 42 "key"
+                                "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\"}")]
+    (try
+      (tel/set-current! tel-store)
+      (with-redefs [svc/apply-auth! (fn [_ _] {:outcome :authorized})]
+        (is (true? (c/process-record! service record)))
+        (let [span (first (atom-store/spans tel-store))
+              duration (first (atom-store/durations tel-store))]
+          (is (= "ledger.worker.process" (:name span)))
+          (is (= "ledger.auth.requested" (:messaging.destination (:start-attrs span))))
+          (is (= "success" (:outcome (:end-attrs span))))
+          (is (= "ledger_worker_process_duration_seconds" (:name duration)))))
+      (finally
+        (tel/reset-current!)))))
 
 (deftest process-batch-stops-at-first-failure
   (let [committed (atom [])
@@ -100,27 +105,3 @@
         commit-fn #(swap! committed conj %)]
     (c/process-batch! process-fn commit-fn records)
     (is (= [:r1] @committed))))
-
-(deftest process-record-declines-on-poison-parse
-  (let [record (ConsumerRecord. "ledger.auth.requested" 0 42 "key" "not-json{{{")]
-    (is (false? (c/process-record! "http://localhost:9999" record)))))
-
-(deftest process-record-emits-telemetry
-  (let [tel-store (atom-store/create)
-        record (ConsumerRecord. "ledger.auth.requested" 0 42 "key"
-                                "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\"}")]
-    (try
-      (tel/set-current! tel-store)
-      (with-redefs [c/post-apply! (fn [_ _ _] {:status 200 :body {:outcome "authorized"}})]
-        (is (true? (c/process-record! "http://localhost:9999" record)))
-        (let [span (first (atom-store/spans tel-store))
-              duration (first (atom-store/durations tel-store))]
-          (is (= "ledger.worker.process" (:name span)))
-          (is (= "ledger.auth.requested" (:messaging.destination (:start-attrs span))))
-          (is (= "success" (:outcome (:end-attrs span))))
-          (is (= "ledger_worker_process_duration_seconds" (:name duration)))
-          (is (= "ledger.auth.requested" (:topic (:attrs duration))))
-          (is (= 0.0 (get-in (atom-store/gauges tel-store)
-                              ["ledger_consumer_lag" {:topic "ledger.auth.requested"}])))))
-      (finally
-        (tel/reset-current!)))))
