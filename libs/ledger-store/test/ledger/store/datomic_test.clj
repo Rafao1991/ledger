@@ -266,3 +266,17 @@
         id (:id (first (p/list-pending-outbox store)))]
     (p/mark-outbox-published! store id)
     (is (empty? (p/list-pending-outbox store)))))
+
+(deftest datomic-mark-outbox-published-unknown-id-no-op
+  (let [uri (str "datomic:mem://ledger-test-obx-4")
+        _ (d/delete-database uri)
+        _ (d/create-database uri)
+        store (seed-store (dstore/connect-mem uri))
+        unknown-id (str (java.util.UUID/randomUUID))]
+    (p/mark-outbox-published! store unknown-id)
+    (is (empty? (p/list-pending-outbox store)))
+    (is (empty? (d/q '[:find ?e
+                        :in $ ?id
+                        :where [?e :outbox/id ?id]]
+                      (d/db (d/connect uri))
+                      unknown-id)))))

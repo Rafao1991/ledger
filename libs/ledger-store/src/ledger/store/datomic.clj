@@ -503,7 +503,8 @@
              vec)))
 
     (mark-outbox-published! [_ outbox-id]
-      @(d/transact conn [{:outbox/id outbox-id :outbox/status :published}])
+      (when-let [eid (:db/id (d/pull (d/db conn) '[:db/id] [:outbox/id outbox-id]))]
+        @(d/transact conn [{:db/id eid :outbox/status :published}]))
       nil)))
 
 (defn connect-mem [uri]
