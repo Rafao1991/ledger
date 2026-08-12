@@ -37,6 +37,49 @@ services:
       retries: 20
       start_period: 20s
 
+  core:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: apps/ledger/Dockerfile
+    hostname: core
+    ports:
+      - "50052:50052"
+    environment:
+      LEDGER_DATOMIC_URI: datomic:dev://datomic:4334/ledger?password=datomic
+      KAFKA_BOOTSTRAP: kafka:29092
+      LEDGER_CORE_GRPC_PORT: "50052"
+    depends_on:
+      kafka:
+        condition: service_started
+      datomic:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/50052'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 60s
+
+  outbox:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: apps/ledger/Dockerfile
+    hostname: outbox
+    environment:
+      LEDGER_DATOMIC_URI: datomic:dev://datomic:4334/ledger?password=datomic
+      KAFKA_BOOTSTRAP: kafka:29092
+      OUTBOX_POLL_MS: "500"
+    command: ["clojure", "-M:outbox"]
+    depends_on:
+      kafka:
+        condition: service_started
+      datomic:
+        condition: service_healthy
+      core:
+        condition: service_healthy
+
   otel-collector:
     profiles: [telemetry]
     image: otel/opentelemetry-collector-contrib:0.96.0

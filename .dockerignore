@@ -1,0 +1,10 @@
+.git
+.superpowers
+**/node_modules
+**/target
+**/.cpcache
+**/dist
+tools/opentelemetry-javaagent.jar
+tools/protoc-*
+*.md
+!proto/**
