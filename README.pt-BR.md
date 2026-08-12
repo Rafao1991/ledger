@@ -324,7 +324,7 @@ Exemplo mais pesado: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.
 
 Não é SLA de banco de produção. Os números abaixo valem só no `MODE=load-slo` local com OTel Docker-only (**Medido** 2026-08-12).
 
-Escada em ~4 vCPU / 8 GiB de memória Docker; cada passo + 40 leituras no Gateway. Paramos em **550×8** (~68% mem) perto do guarda-corpo de ~70%.
+Escada em ~4 vCPU / 8 GiB de memória Docker; cada passo + 40 leituras no Gateway. Maior volume publicado: **1000×10** (10k eventos). Pico de mem da sessão foi **550×8** (~68%); **1000×10** rodou após restart da stack (~53% amostrado).
 
 | Carga | Eventos | Pico RAM (soma containers) |
 | ----- | ------- | -------------------------- |
@@ -337,17 +337,18 @@ Escada em ~4 vCPU / 8 GiB de memória Docker; cada passo + 40 leituras no Gate
 | 400×8 | 3,2k | ~5,1 GiB (~63%) |
 | 450×8 | 3,6k | ~5,1 GiB (~64%) |
 | 500×8 | 4,0k | ~5,3 GiB (~66%) |
-| **550×8** | **4,4k** | **~5,4 GiB (~68%)** |
+| 550×8 | 4,4k | ~5,4 GiB (~68%) |
+| **1000×10** | **10k** | **~4,3 GiB (~53%)** — restart frio da stack antes da run |
 
 | SLO | Alvo | Medido | Sinal |
 | --- | ---- | ------ | ----- |
 | Disponibilidade do Gateway (não-5xx) | ≥ 99% na janela de demo | **100%** (40/40 → 200 em cada passo) | `ledger_gateway_requests_total` |
-| Latência de read | &lt; 300 ms sem carga; documentar sob carga | **~4–14 ms média** na escada (150×8 pico **~16–20 ms**); **não confiar no p95 PromQL** (buckets OTel padrão começam em `le=5` s → artefato ~4,75 s) | `ledger_gateway_request_duration_seconds` |
+| Latência de read | &lt; 300 ms sem carga; documentar sob carga | **~4–16 ms média** na escada (150×8 pico **~16–20 ms**; 1000×10 cumulativo **~16 ms**); **não confiar no p95 PromQL** (buckets OTel padrão começam em `le=5` s → artefato ~4,75 s) | `ledger_gateway_request_duration_seconds` |
 | Latência apply auth | Documentar baseline + sob carga | **~3–6 ms média** na escada (mesma ressalva de p95) | `ledger_core_apply_duration_seconds` |
 | Consumer lag | &lt; 30 s no cenário nomeado | **0** (gauge MVP) — ver nota | `ledger_consumer_lag` / tooling Kafka |
 | Double-apply não idempotente | 0 | Coberto por testes unitários (`make test`) | Replay do mesmo `eventId` → mesmo outcome |
 
-**Recurso (nessa máquina):** compose idle ~3,2 GiB; maior consumidor é o Datomic (~1,3–1,4 GiB no topo da escada). Passar de ~70% de 8 GiB sem caps de heap é arriscado.
+**Recurso (nessa máquina):** compose idle ~3,2 GiB; Datomic costuma ser o maior (~1,1–1,4 GiB). Pico da sessão ~5,4 GiB em 550×8; passar de ~70% de 8 GiB sem caps de heap é arriscado. Amostras de RAM não são estritamente comparáveis entre restarts.
 
 **Gauge de consumer lag (MVP):** o consumer in-process zera `ledger_consumer_lag` a cada `process-record` bem-sucedido — proxy de saúde, não lag real de offset Kafka. Para lag de verdade sob carga, use tooling de consumer-group ou métricas Kafka do Java agent.
 

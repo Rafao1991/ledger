@@ -324,7 +324,7 @@ Example heavier run: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.
 
 Not a production bank SLA. Numbers below apply only under local `MODE=load-slo` on this machine with Docker-only OTel (**Measured** 2026-08-12).
 
-Ladder on ~4 vCPU / 8 GiB Docker memory; each step + 40 Gateway reads. Stopped at **550×8** (~68% mem) near a ~70% guardrail.
+Ladder on ~4 vCPU / 8 GiB Docker memory; each step + 40 Gateway reads. Heaviest publish volume: **1000×10** (10k events). Session peak mem was **550×8** (~68%); **1000×10** ran after a stack restart (~53% sampled).
 
 | Load | Events | Peak RAM (sum containers) |
 | ---- | ------ | ------------------------- |
@@ -337,17 +337,18 @@ Ladder on ~4 vCPU / 8 GiB Docker memory; each step + 40 Gateway reads. Stopped
 | 400×8 | 3.2k | ~5.1 GiB (~63%) |
 | 450×8 | 3.6k | ~5.1 GiB (~64%) |
 | 500×8 | 4.0k | ~5.3 GiB (~66%) |
-| **550×8** | **4.4k** | **~5.4 GiB (~68%)** |
+| 550×8 | 4.4k | ~5.4 GiB (~68%) |
+| **1000×10** | **10k** | **~4.3 GiB (~53%)** — cold stack restart before run |
 
 | SLO | Target | Measured | Signal |
 | --- | ------ | -------- | ------ |
 | Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (40/40 → 200 in every step) | `ledger_gateway_requests_total` |
-| Read latency | &lt; 300 ms unloaded; document under load | **~4–14 ms mean** across ladder (150×8 spiked **~16–20 ms**); **do not trust PromQL p95** (default OTel buckets start at `le=5` s → bogus ~4.75 s) | `ledger_gateway_request_duration_seconds` |
+| Read latency | &lt; 300 ms unloaded; document under load | **~4–16 ms mean** across ladder (150×8 spiked **~16–20 ms**; 1000×10 cumulative **~16 ms**); **do not trust PromQL p95** (default OTel buckets start at `le=5` s → bogus ~4.75 s) | `ledger_gateway_request_duration_seconds` |
 | Apply auth latency | Document baseline + under load | **~3–6 ms mean** across ladder (same p95 caveat) | `ledger_core_apply_duration_seconds` |
 | Consumer lag | &lt; 30 s in named scenario | **0** (MVP gauge) — see note | `ledger_consumer_lag` / Kafka tooling |
 | Non-idempotent double-apply | 0 | Covered by unit tests (`make test`) | Replay same `eventId` → identical outcome |
 
-**Resource note (that host):** compose idle ~3.2 GiB; largest consumer is Datomic (~1.3–1.4 GiB at top of ladder). Past ~70% of 8 GiB without heap caps is risky.
+**Resource note (that host):** compose idle ~3.2 GiB; Datomic often largest (~1.1–1.4 GiB). Peak session sum ~5.4 GiB at 550×8; past ~70% of 8 GiB without heap caps is risky. RAM samples are not strictly comparable across restarts.
 
 **Consumer lag gauge (MVP):** the in-proc consumer sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true Kafka offset lag. For real lag under load, use consumer-group tooling or Java-agent Kafka metrics.
 
