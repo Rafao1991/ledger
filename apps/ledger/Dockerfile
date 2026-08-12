@@ -42,6 +42,12 @@ WORKDIR /workspace
 COPY --from=build /workspace /workspace
 COPY --from=build /root/.m2 /root/.m2
 
+ARG OTEL_JAVA_AGENT_VERSION=2.9.0
+RUN mkdir -p /otel \
+  && curl -fsSL \
+  "https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v${OTEL_JAVA_AGENT_VERSION}/opentelemetry-javaagent.jar" \
+  -o /otel/opentelemetry-javaagent.jar
+
 ENV LEDGER_CORE_GRPC_PORT=50052
 EXPOSE 50052
 

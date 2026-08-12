@@ -22,7 +22,7 @@ Cada passo prova **uma coisa só**. Só avance quando o passo anterior “passar
 | Simulator → **Kafka** | mensagens Kafka (JSON) | auth / clear / settle / expire / statement-close |
 | **Kafka** → **Core** (ciclo assíncrono) | **chamada fn in-process** | Thread consumer na mesma JVM chama `ledger.core.service` |
 
-Ao subir o Core você verá *"Ledger Core gRPC on 0.0.0.0:50052"* e *"Kafka consumer started in-process (requires broker at KAFKA_BOOTSTRAP)"*. Para o Core no host, suba a infra com `make compose-infra` antes de `make run-core` (ou use `make compose-up` se a stack demo completa já estiver rodando).
+Ao subir o Core você verá *"Ledger Core gRPC on 0.0.0.0:50052"* e *"Kafka consumer started in-process (requires broker at KAFKA_BOOTSTRAP)"*. Suba a stack com `make compose-up`; clientes no host usam `localhost:50052`, `localhost:9092` e `localhost:8080`.
 
 
 ### Onde entra gRPC?
@@ -45,17 +45,15 @@ O HTTP JSON do Core na porta `50051` foi removido no Plan 09. Não há `run-work
 
 ### Outbox (tópicos de outcome)
 
-Applies mutantes bem-sucedidos (exceto seed) enfileiram uma linha de outbox na mesma transação do store. Uma JVM separada (`make run-outbox`) faz poll das linhas pendentes e publica JSON nos tópicos de outcome (`ledger.auth.outcome`, `ledger.clear.outcome`, … — ver [README §3](../README.pt-BR.md#3-outbox-tópicos-de-outcome)).
+Applies mutantes bem-sucedidos (exceto seed) enfileiram uma linha de outbox na mesma transação do store. O container Outbox (iniciado com `make compose-up`) faz poll das linhas pendentes e publica JSON nos tópicos de outcome (`ledger.auth.outcome`, `ledger.clear.outcome`, … — ver [README §3](../README.pt-BR.md#3-outbox-tópicos-de-outcome)).
 
-| Env | Padrão | Uso |
-| --- | ------ | --- |
-| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker (obrigatório) |
-| `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-outbox` | Deve bater com o Core para drain multi-JVM |
+| Env | Padrão (Compose) | Uso |
+| --- | ------- | ------- |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` do host | Broker |
+| `LEDGER_DATOMIC_URI` | `datomic:dev://datomic:4334/ledger?password=datomic` | Compartilhado com o Core |
 | `OUTBOX_POLL_MS` | `500` | Intervalo de poll |
 
-**Atenção:** `datomic:mem://` é local ao processo — Core e outbox precisam da mesma URI **durável** quando rodados em processos separados.
-
-**Smoke:** `./scripts/smoke-outbox.sh` após `make compose-infra` — single JVM (memory store + Kafka real); Core não necessário.
+**Smoke:** `./scripts/smoke-outbox.sh` após `make compose-up` — single JVM (memory store + Kafka real); Core não necessário.
 
 ---
 
@@ -130,20 +128,19 @@ ACCOUNTS=50 EVENTS_PER_ACCOUNT=3 CLEAR_DELAY_MS=100 ./scripts/run-load-slo.sh
 
 O `credit-limit` no `load-slo` sobe automaticamente quando necessário: `max(3000, events_per_account × amount)` — evita `declined` por limite no meio da carga.
 
-**Pré-requisito:** Kafka + Core rodando (`make compose-up` para a stack demo completa, ou `make compose-infra` depois `make run-core` no host). Para medir SLOs, use também `compose-telemetry-up` e `run-core-otel`. Sem Core, mensagens acumulam no Kafka e eventos não são aplicados.
+**Pré-requisito:** `make compose-up` (Kafka em `localhost:9092`, Core em `localhost:50052`). Sem Core, mensagens acumulam no Kafka e eventos não são aplicados.
 
 ---
 
 ## Roteiro passo a passo
 
-### Compose vs host — qual caminho?
+### Caminho de runtime
 
-| Caminho | Comando | O que sobe | Quando usar |
-| ------- | ------- | ---------- | ----------- |
-| **Stack demo** | `make compose-up` | Kafka + Datomic + Core + Outbox + Gateway (store compartilhado `datomic:dev://datomic:4334/ledger?password=datomic`) | Demo ponta a ponta mais rápida; `make run-sim` opcional no host |
-| **Só infra** | `make compose-infra` | Kafka + Datomic | `make run-core` / `run-outbox` / `run-gateway` no host com hot reload |
+| Caminho | Comando | O que roda |
+| ---- | ------- | --------- |
+| **Stack Docker + clientes no host** | `make compose-up` | Kafka + Datomic + Core + Outbox + Gateway + Collector + Jaeger + Prometheus; o host roda `make run-sim`, scripts de smoke e curl |
 
-**Mudança importante:** `make compose-up` não sobe mais só Kafka — use `make compose-infra` para o fluxo antigo só-Kafka.
+Clientes no host conectam nas portas publicadas: `localhost:8080` (Gateway), `localhost:50052` (Core gRPC), `localhost:9092` (Kafka).
 
 ---
 
@@ -179,20 +176,17 @@ make test
 
 ---
 
-### Passo 2 — Só o Core (gRPC na mão)
+### Passo 2 — Core gRPC a partir do host
 
-**Objetivo:** Core sozinho; você dirige escritas com `scripts/core-grpc.mjs`.
-
-**Terminal 1:**
+**Objetivo:** Core rodando no Docker; você dirige escritas com `scripts/core-grpc.mjs` a partir do host.
 
 ```bash
-make compose-infra    # Kafka obrigatório antes do Core no host
-make run-core
+make compose-up
 ```
 
-Espere log indicando Core gRPC em `:50052`.
+Espere logs do container Core indicando gRPC em `:50052`.
 
-**Terminal 2 — smoke automatizado:**
+**Smoke automatizado:**
 
 ```bash
 ./scripts/smoke-core.sh
@@ -222,23 +216,8 @@ node scripts/core-grpc.mjs apply-auth --json \
 
 Agora a “rede” manda eventos; o consumer in-process do Core aplica via `ledger.core.service`.
 
-**Opção A — stack demo completa (Compose):**
-
 ```bash
 make compose-up
-make run-sim
-```
-
-**Opção B — Core no host (só infra):**
-
-```bash
-# Terminal 1
-make compose-infra
-
-# Terminal 2
-make run-core
-
-# Terminal 3
 make run-sim
 ```
 
@@ -264,20 +243,10 @@ make compose-down
 
 ### Passo 4 — Gateway (o que o “cliente” vê)
 
-O Core (e dados seedados) precisam existir. Com `make compose-up`, o Gateway já está em `:8080`. No dev no host, suba o Gateway manualmente.
+O Core (e dados seedados) precisam existir. Com `make compose-up`, o Gateway já está em `:8080`.
 
 ```bash
-# Com compose-up — pule run-core/run-gateway; faça seed via sim ou smoke-core antes
-
-# Caminho host — Core (se não estiver rodando)
-make compose-infra
-make run-core
-
-# Caminho host — Gateway
-export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway
-
-# Token e leituras (funciona nos dois caminhos após seed ou run-sim)
+# Seed via sim ou smoke-core antes, depois:
 export GATEWAY_JWT_SECRET=dev-secret
 TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
 
@@ -308,7 +277,7 @@ Precisa existir **clear real** (saldo aberto). Melhor caminho: completar o Passo
 **Fechar fatura (assíncrono — Kafka → consumer in-process do Core):**
 
 ```bash
-# Core + Kafka ligados
+# Stack rodando (make compose-up)
 MODE=statement-close SKIP_SEED=true ./scripts/publish-statement-close.sh
 ```
 
@@ -318,7 +287,6 @@ Use `SKIP_SEED=true` se a conta já tem saldo — reseeding zera as projeções.
 
 ```bash
 export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway
 
 CUSTOMER_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
 OPS_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub ops-1 --account-id a1 --roles ops)
@@ -355,20 +323,14 @@ Substitua `SEU_CLEAR_ID` por um ID de clear válido (obtido após um ciclo `full
 
 ---
 
-### Passo 6 — Telemetria + carga (opcional, mais pesado)
+### Passo 6 — Telemetria + carga
 
 **Objetivo:** ver traces e métricas sob carga nomeada — não fingir 150M de clientes num laptop.
 
+A telemetria já está rodando após `make compose-up`. Gere tráfego e abra as UIs:
+
 ```bash
-make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
-make fetch-otel-agent
-
-# Terminal 1 — Core (Java agent; consumer Kafka in-process incluído)
-make run-core-otel
-
-# Terminal 2 — Gateway (Node OTel SDK, não Java agent)
-export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway-otel
+make compose-up
 
 # Carga (comece leve)
 ACCOUNTS=10 EVENTS_PER_ACCOUNT=2 ./scripts/run-load-slo.sh
@@ -384,9 +346,11 @@ ACCOUNTS=100 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh
 | Jaeger | <http://localhost:16686> |
 | Prometheus | <http://localhost:9090> |
 
-Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#7-telemetria-e-carga-opcional) (`ledger_core_apply_duration_seconds`, `ledger_gateway_requests_total`, etc.).
+Procure os serviços `ledger-core`, `ledger-gateway` e, idealmente, `ledger-outbox` após o drain.
 
-**Cuidado:** `make compose-telemetry-down` derruba o projeto compose **inteiro** (incluindo Kafka, com volumes).
+Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#7-telemetria-e-carga) (`ledger_core_apply_duration_seconds`, `ledger_gateway_requests_total`, etc.).
+
+**Cuidado:** `make compose-down` derruba o projeto compose **inteiro** (incluindo volumes Datomic).
 
 **O que você aprende:** SLOs locais honestos; a narrativa de escala é partição por `accountId`, não “Datomic maior no notebook”.
 
@@ -396,8 +360,8 @@ Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#7-telemetri
 
 ```text
 1. make test           → cérebro puro do domínio
-2. Core + core-grpc    → escritor gRPC, idempotência
-3. Kafka+Core+sim      → rede de cartão assíncrona (consumer in-process)
+2. compose-up + smoke  → escritor gRPC, idempotência
+3. compose-up + sim    → rede de cartão assíncrona (consumer in-process)
 4. Gateway + JWT       → API pública leitura/escrita síncrona
 5. statement/pay/disp  → assíncrono vs síncrono no mesmo Core
 6. otel + load-slo     → observar sob N contas locais

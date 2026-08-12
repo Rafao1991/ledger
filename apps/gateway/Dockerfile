@@ -32,4 +32,4 @@ COPY --from=build /workspace/apps/gateway/package.json /workspace/apps/gateway/p
 COPY --from=build /workspace/apps/gateway/node_modules ./node_modules
 COPY --from=build /workspace/apps/gateway/dist ./dist
 EXPOSE 8080
-CMD ["node", "dist/main.js"]
+CMD ["node", "-r", "./dist/tracing.js", "dist/main.js"]

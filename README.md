@@ -2,7 +2,7 @@
 
 **English** · [Português](README.pt-BR.md) · [Learning guide (detailed)](docs/learning-guide.md)
 
-Portfolio simulation of a **credit-card issuing bank ledger**: authorize → clear → settle (or expire), statements, payments, disputes, and a JWT-protected read/write API — with Kafka async paths, a single-writer Core, and local OpenTelemetry.
+Portfolio simulation of a **credit-card issuing bank ledger**: authorize → clear → settle (or expire), statements, payments, disputes, and a JWT-protected read/write API — with Kafka async paths, a single-writer Core, and OpenTelemetry export to Jaeger + Prometheus.
 
 ## Why this project exists
 
@@ -14,11 +14,11 @@ Real issuing banks run a ledger that must stay correct under concurrency, retrie
 2. **Realistic shape** — async network events on Kafka; sync customer/ops API on a Gateway; Core as the only writer into the fact store.
 3. **Observable demo** — traces and metrics so you can see latency and availability under a named local load (not a fake “150M on one laptop” claim).
 
-It is **not** a production bank. Amounts are integer minor units (e.g. `100` = R$ 1.00 if currency is BRL). Storage defaults to in-memory Datomic for local runs.
+It is **not** a production bank. Amounts are integer minor units (e.g. `100` = R$ 1.00 if currency is BRL). The demo stack uses Datomic dev storage inside Docker (`datomic:dev://datomic:4334/ledger`).
 
 ## What it does (in one paragraph)
 
-You seed a customer/account/card with a credit limit. A **Simulator** (or scripts) seeds via gRPC and publishes lifecycle events to **Kafka**. **Core** (single JVM) serves gRPC and runs an in-proc Kafka consumer that calls `ledger.core.service` directly, appending facts and updating projections (`held`, `openBalance`, `available`). A **Gateway** exposes authenticated HTTP for reads (account, cards, transactions, statements, disputes) and some sync writes (payments, dispute workflow). Statement **close** stays async (Kafka → Core in-proc consumer). Optional OpenTelemetry exports to Jaeger + Prometheus.
+You seed a customer/account/card with a credit limit. A **Simulator** (or scripts) seeds via gRPC and publishes lifecycle events to **Kafka**. **Core** (single JVM) serves gRPC and runs an in-proc Kafka consumer that calls `ledger.core.service` directly, appending facts and updating projections (`held`, `openBalance`, `available`). A **Gateway** exposes authenticated HTTP for reads (account, cards, transactions, statements, disputes) and some sync writes (payments, dispute workflow). Statement **close** stays async (Kafka → Core in-proc consumer). With `make compose-up`, Core, Outbox, and Gateway export OTLP to a Collector → Jaeger + Prometheus.
 
 ## Architecture
 
@@ -38,7 +38,7 @@ You seed a customer/account/card with a credit limit. A **Simulator** (or script
                             │   Gateway   │
                             └─────────────┘
                            │
-                     OTLP (optional)
+                           OTLP
                            ▼
               Collector → Jaeger + Prometheus
 ```
@@ -71,24 +71,20 @@ available[c]   = creditLimit[c] − held[c] − openBalance[c]
 
 - **JDK 21+** (Clojure runs on the JVM)
 - **Clojure CLI** (`clojure`) — [Install Clojure](https://clojure.org/guides/install_clojure)
-- **Docker** + Docker Compose (Kafka; optional telemetry stack)
+- **Docker** + Docker Compose — required for the runtime stack (Kafka, Datomic, Core, Outbox, Gateway, OTel)
 - **Make** (targets wrap common commands)
-- Required for `apps/ledger`: `protoc` + `protoc-gen-grpc-java` (`brew install protobuf protoc-gen-grpc-java`) — `make gen-proto` (or `make test`/`make run-core`, which depend on it) generates and compiles the gRPC stubs from `proto/ledger/v1/core.proto`.
+- Required for `apps/ledger`: `protoc` + `protoc-gen-grpc-java` (`brew install protobuf protoc-gen-grpc-java`) — `make gen-proto` or `make test` generates and compiles the gRPC stubs from `proto/ledger/v1/core.proto`.
 - `apps/gateway` (NestJS): Node.js ≥ 20, then `cd apps/gateway && npm install`. `npm run gen-proto` (or `npm run build`/`npm test`, which depend on it) generates TypeScript gRPC stubs from `proto/ledger/v1/core.proto` via `ts-proto` — requires `protoc` on `PATH` (see the `apps/ledger` prerequisite above).
 
 ## Quick start
 
-Two ways to run the demo — pick one path.
-
-### Demo stack (Docker Compose)
-
-**Breaking change:** `make compose-up` now starts **Kafka + Datomic + Core + Outbox + Gateway** (not Kafka alone). Core, Outbox, and Gateway share the durable store `datomic:dev://datomic:4334/ledger?password=datomic`.
+Start the full demo stack, drive traffic from the host, then hit the Gateway:
 
 ```bash
-# Full demo stack (builds images on first run)
+# Full stack: Kafka + Datomic + Core + Outbox + Gateway + Collector + Jaeger + Prometheus
 make compose-up
 
-# Optional — drive card lifecycle from the host
+# Drive card lifecycle from the host
 make run-sim
 
 # Gateway reads (JWT secret matches compose env)
@@ -99,25 +95,20 @@ curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bear
 
 **Expect:** after `make run-sim`, Core container logs show `ApplyAuth ok … outcome=authorized` (later ones may `declined` once held exceeds limit), then clear/settle for authorized ones. Outbox publishes outcome topics to Kafka.
 
+**Observability UIs** (started with `compose-up`):
+
+| UI | URL |
+| -- | --- |
+| Jaeger | <http://localhost:16686> |
+| Prometheus | <http://localhost:9090> |
+
 Stop when done:
 
 ```bash
 make compose-down   # tears down compose project (including volumes)
 ```
 
-### Dev host (Core / Outbox / Gateway on the JVM)
-
-For hot-reload workflows, start **infra only** and run apps on the host:
-
-```bash
-make compose-infra   # Kafka + Datomic only
-make run-core        # terminal 1 — defaults to datomic:mem://ledger-core
-make run-outbox      # terminal 2 — optional; set LEDGER_DATOMIC_URI to match Core
-make run-gateway     # terminal 3
-make run-sim         # terminal 4 — publishes to localhost:9092, seeds localhost:50052
-```
-
-Host `make run-core` still defaults to `datomic:mem://ledger-core` (process-local). For a shared durable store across host JVMs, point Core and Outbox at the Compose transactor from the host, e.g. `export LEDGER_DATOMIC_URI=datomic:dev://localhost:4334/ledger?password=datomic`.
+**Breaking change:** after pulling code changes, run `make compose-up` again — it rebuilds images (`--build`).
 
 ## Run the tests
 
@@ -135,18 +126,18 @@ Tests are **offline** — no Kafka/collector required.
 
 Core owns the fact store and all mutating commands. It serves **gRPC** (`LedgerCore` in `proto/ledger/v1/core.proto`) and runs the Kafka consumer **in-process** — lifecycle events call `ledger.core.service` directly (no separate Worker JVM).
 
-| Env | Default | Purpose |
+Inside Docker, Core uses `datomic:dev://datomic:4334/ledger?password=datomic`. Host clients (Simulator, smoke scripts, curl) reach Core at `localhost:50052` and Kafka at `localhost:9092`.
+
+| Env | Default (host clients) | Purpose |
 | --- | ------- | ------- |
-| `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-core` | Store URI |
+| `LEDGER_DATOMIC_URI` | set in Compose for containers | Store URI |
 | `LEDGER_CORE_GRPC_PORT` | `50052` | gRPC listen port |
 | `LEDGER_CORE_GRPC_URL` | `localhost:50052` | Client target (Gateway, Simulator seed, `scripts/core-grpc.mjs`) |
-| `KAFKA_BOOTSTRAP` | `localhost:9092` | Kafka broker (**required** — `make run-core` expects a reachable broker) |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` | Kafka broker for host clients |
 
-For host Core, bring infra up with `make compose-infra` **before** `make run-core` (or use `make compose-up` if the full stack is already running).
+With the stack running (`make compose-up`):
 
 ```bash
-make compose-infra
-make run-core
 ./scripts/smoke-core.sh
 ```
 
@@ -164,11 +155,11 @@ Generate stubs (optional): `./scripts/gen-proto.sh`
 
 ### 2. Kafka topics (consumed in Core)
 
-The in-proc consumer maps topics → `ledger.core.service` (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Default broker: `localhost:9092` (`KAFKA_BOOTSTRAP`).
+The in-proc consumer maps topics → `ledger.core.service` (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Host clients use `localhost:9092` (`KAFKA_BOOTSTRAP`).
 
 ### 3. Outbox (outcome topics)
 
-After each successful mutating apply (except seed), Core enqueues an outbox row in the same store transaction. A **separate JVM** drains pending rows to Kafka outcome topics:
+After each successful mutating apply (except seed), Core enqueues an outbox row in the same store transaction. A **separate Outbox container** drains pending rows to Kafka outcome topics:
 
 | Topic | Command |
 | ----- | ------- |
@@ -180,25 +171,18 @@ After each successful mutating apply (except seed), Core enqueues an outbox row 
 | `ledger.payment.outcome` | `record-payment!` |
 | `ledger.dispute.outcome` | dispute actions (`action` field in payload) |
 
-```bash
-make compose-infra
-export LEDGER_DATOMIC_URI=datomic:mem://ledger-shared   # same URI as Core for multi-JVM drain
-make run-core          # terminal 1
-make run-outbox        # terminal 2
-```
+Outbox runs automatically with `make compose-up`, sharing the same Datomic URI as Core.
 
-| Env | Default | Purpose |
+| Env | Default (Compose) | Purpose |
 | --- | ------- | ------- |
-| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker (**required** — publisher fails loudly if unreachable) |
-| `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-outbox` | Store shared with Core |
+| `KAFKA_BOOTSTRAP` | `kafka:9092` in containers; `localhost:9092` from host | Broker |
+| `LEDGER_DATOMIC_URI` | `datomic:dev://datomic:4334/ledger?password=datomic` | Shared with Core |
 | `OUTBOX_POLL_MS` | `500` | Poll interval between drain cycles |
 
-**Warning:** default `datomic:mem://` is **process-local**. Core and the outbox publisher must use the **same durable URI** for multi-JVM drain; otherwise the publisher sees an empty outbox.
-
-Single-JVM smoke (memory store + real Kafka; Core not required):
+Outbox smoke (memory store + real Kafka; Core not required):
 
 ```bash
-make compose-infra
+make compose-up
 ./scripts/smoke-outbox.sh
 ```
 
@@ -232,17 +216,13 @@ make run-sim
 
 Read-only-ish public surface with JWT. **No** public `/v1/seed` or `/v1/apply-*`. Sync writes: payments + disputes. Statement close is **not** exposed (async only).
 
+Gateway runs in Docker with `make compose-up` and listens on `localhost:8080`.
+
 | Env | Default | Purpose |
 | --- | ------- | ------- |
 | `GATEWAY_JWT_SECRET` | *(required)* | HS256 secret (must match mint script) |
 | `GATEWAY_PORT` | `8080` | Listen port |
 | `GATEWAY_RATE_PER_MIN` | `120` | Per JWT `sub` rate limit |
-
-```bash
-make run-core
-export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway
-```
 
 Mint a demo token:
 
@@ -259,7 +239,7 @@ TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1
 
 Missing/invalid Bearer → **401**. Rate limit → **429**.
 
-Read examples (seed Core first):
+Read examples (seed Core first via sim or smoke):
 
 ```bash
 curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
@@ -273,7 +253,7 @@ curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
 **Close** (async):
 
 ```bash
-make compose-infra && make run-core
+make compose-up
 # activity first (smoke-core or MODE=full sim), then:
 MODE=statement-close ./scripts/publish-statement-close.sh
 ```
@@ -288,7 +268,6 @@ Kafka JSON shape:
 
 ```bash
 export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway
 CUSTOMER_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
 OPS_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub ops-1 --account-id a1 --roles ops)
 
@@ -314,25 +293,22 @@ curl -s http://localhost:8080/v1/disputes -H "Authorization: Bearer $CUSTOMER_TO
 
 Dispute flow: open → review → accept | reject. Credit hits the ledger **only on accept**. Sync mutating routes require `Idempotency-Key`.
 
-### 7. Telemetry & load (optional)
+### 7. Telemetry & load
 
-Normal `make run-core` / `run-gateway` work **without** telemetry export. Use `run-core-otel` for Core and the in-proc consumer with the Java agent (pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**). Use `run-gateway-otel` for the NestJS Gateway with the Node OTel SDK (not the Java agent).
+Telemetry starts with `make compose-up` — no separate bring-up step. Core and Outbox start with the OpenTelemetry Java agent (v2.9.0) baked into the ledger image; Compose sets `JAVA_TOOL_OPTIONS` to attach it. Gateway preloads `tracing.js` and exports OTLP from its container.
+
+Compose also sets `OTEL_INSTRUMENTATION_GRPC_ENABLED=false` on Core and Outbox — the agent’s gRPC auto-instrumentation breaks Core’s gRPC server (`GrpcSingletons` NoClassDefFoundError). `OTEL_JAVA_GLOBAL_AUTOCONFIGURE_ENABLED=true` lets `ledger.telemetry` spans export through `GlobalOpenTelemetry` alongside the agent.
+
+Generate load from the host:
 
 ```bash
-make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
-make fetch-otel-agent
-make run-core-otel          # Core gRPC + in-proc Kafka consumer (Java agent)
-export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway-otel       # Gateway with Node OTel SDK
+make compose-up
 ./scripts/run-load-slo.sh   # or MODE=load-slo make run-sim
 ```
 
-| UI | URL |
-| -- | --- |
-| Jaeger | <http://localhost:16686> |
-| Prometheus | <http://localhost:9090> |
+Then open Jaeger (<http://localhost:16686>) and Prometheus (<http://localhost:9090>).
 
-**Caution:** `make compose-telemetry-down` runs `docker compose --profile telemetry down -v` and tears down the **whole** compose project (including Kafka).
+**Caution:** `make compose-down` runs `docker compose down -v` and tears down the **whole** compose project (including Datomic volumes).
 
 Load knobs:
 
@@ -350,9 +326,9 @@ Not a production bank SLA. Numbers below apply only under the local `MODE=load-s
 
 | SLO | Target | Measured | Signal |
 | --- | ------ | -------- | ------ |
-| Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (314 reqs, 0 5xx; `run-gateway-otel` smoke 2026-08-12) | `ledger_gateway_requests_total` |
+| Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (314 reqs, 0 5xx; pre–Docker-only smoke 2026-08-12) | `ledger_gateway_requests_total` |
 | Read p95 | &lt; 300 ms unloaded; document under load | **~14 ms mean** unloaded (~0.9 req/s curl); p95 PromQL unreliable on this export — see [acceptance](.superpowers/docs/plans/acceptance/plan-11-gateway-otel-acceptance.md) | `ledger_gateway_request_duration_seconds` |
-| Apply auth p95 | Document baseline + under load | **not run** — host `run-core-otel` blocked (Datomic Artemis from host); see acceptance | `ledger_core_apply_duration_seconds` |
+| Apply auth p95 | Document baseline + under load | **pending** — re-measure after Docker-only OTel | `ledger_core_apply_duration_seconds` |
 | Consumer lag | &lt; 30 s in named scenario | MVP gauge only — see note | `ledger_consumer_lag` / Kafka tooling |
 | Non-idempotent double-apply | 0 | Covered by unit tests (`make test`) | Replay same `eventId` → identical outcome |
 
@@ -389,15 +365,15 @@ A laptop cannot host 150M accounts. The story is **partition design**:
 Six-step summary — for the full walkthrough (HTTP vs gRPC, load tuning, terminal-by-terminal commands, and success criteria), see the **[Learning guide](docs/learning-guide.md)**.
 
 1. `make test` — domain + services without infra  
-2. Core only: `make run-core` + `./scripts/smoke-core.sh`  
-3. Full lifecycle: `make compose-up` (or `compose-infra` + `run-core`) + `make run-sim`  
+2. `make compose-up` + `./scripts/smoke-core.sh` — Core gRPC from the host  
+3. Full lifecycle: `make compose-up` + `make run-sim`  
 4. Gateway reads: mint JWT + curl `/v1/account`, `/v1/cards`  
 5. Statements / payments / disputes: statement-close script + Gateway curls  
-6. Telemetry + load: `compose-telemetry-up` + `run-core-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
+6. Telemetry + load: `make compose-up` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
 
 ## Project layout (high level)
 
-Each Clojure module under `libs/`, `apps/ledger`, and `tools/` has its own `deps.edn`; the root `deps.edn` is a thin aggregator so `make run-*` keeps working from the repo root. `apps/gateway` is a standalone Node/NestJS project with its own `package.json`.
+Each Clojure module under `libs/`, `apps/ledger`, and `tools/` has its own `deps.edn`; the root `deps.edn` is a thin aggregator. `apps/gateway` is a standalone Node/NestJS project with its own `package.json`.
 
 ```text
 libs/
@@ -411,7 +387,7 @@ tools/
   simulator/         # Demo publisher (dev tool, not a deployable app)
 proto/ledger/v1/   # LedgerCore contract (shared across modules)
 docs/              # Guides (learning path, HTTP vs gRPC, load)
-scripts/           # smoke, JWT mint, statement-close, load, otel agent
+scripts/           # smoke, JWT mint, statement-close, load
 otel/              # Collector + Prometheus configs
 docker-compose.yml
 ```

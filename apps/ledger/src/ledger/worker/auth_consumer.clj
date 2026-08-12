@@ -194,7 +194,7 @@
        (catch Exception e
          (throw (ex-info
                  (str "Kafka broker unreachable at " bootstrap
-                      " — run `make compose-up` before `make run-core`")
+                      " — run `make compose-up` (Kafka required)")
                  {:kafka-bootstrap bootstrap}
                  e)))
        (finally
