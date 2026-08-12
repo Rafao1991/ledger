@@ -277,13 +277,13 @@ make run-core
 export GATEWAY_JWT_SECRET=dev-secret
 make run-gateway
 
-# Token e leituras (funciona nos dois caminhos)
+# Token e leituras (funciona nos dois caminhos após seed ou run-sim)
 export GATEWAY_JWT_SECRET=dev-secret
 TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
 
-curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
-curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
 curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
+# /v1/me exige JWT sub = customer_id do seed (sim-a1 após run-sim, c1 após smoke-core)
 ```
 
 **Experimentos úteis:**

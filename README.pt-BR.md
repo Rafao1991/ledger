@@ -94,7 +94,7 @@ make run-sim
 # Leituras no Gateway (segredo JWT igual ao env do compose)
 export GATEWAY_JWT_SECRET=dev-secret
 TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
-curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
 ```
 
 **Esperado:** após `make run-sim`, logs do Core mostram `ApplyAuth ok … outcome=authorized` (depois pode aparecer `declined` se o held passar do limite), depois clear/settle nos autorizados. O Outbox publica tópicos de outcome no Kafka.
@@ -262,9 +262,10 @@ Bearer inválido/ausente → **401**. Rate limit → **429**.
 Exemplos de leitura (faça seed no Core antes):
 
 ```bash
-curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
-curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
 curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
+# /v1/me exige JWT sub = customer_id do seed (sim-a1 após run-sim, c1 após smoke-core)
+curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
 ```
 
 ### 6. Faturas, pagamentos e disputas
@@ -390,7 +391,7 @@ Resumo em 6 passos — para o roteiro completo (HTTP vs gRPC, ajuste de carga, c
 1. `make test` — domínio + serviços sem infra  
 2. Só Core: `make run-core` + `./scripts/smoke-core.sh`  
 3. Ciclo completo: `make compose-up` (ou `compose-infra` + `run-core`) + `make run-sim`  
-4. Leituras no Gateway: mint JWT + curl `/v1/me`, `/v1/cards`  
+4. Leituras no Gateway: mint JWT + curl `/v1/account`, `/v1/cards`  
 5. Faturas / pagamentos / disputas: script de statement-close + curls no Gateway  
 6. Telemetria + carga: `compose-telemetry-up` + `run-core-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
 

@@ -94,7 +94,7 @@ make run-sim
 # Gateway reads (JWT secret matches compose env)
 export GATEWAY_JWT_SECRET=dev-secret
 TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
-curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
 ```
 
 **Expect:** after `make run-sim`, Core container logs show `ApplyAuth ok … outcome=authorized` (later ones may `declined` once held exceeds limit), then clear/settle for authorized ones. Outbox publishes outcome topics to Kafka.
@@ -262,9 +262,10 @@ Missing/invalid Bearer → **401**. Rate limit → **429**.
 Read examples (seed Core first):
 
 ```bash
-curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
-curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
 curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
+curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
+# /v1/me needs JWT sub = seeded customer_id (sim-a1 after run-sim, c1 after smoke-core)
+curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
 ```
 
 ### 6. Statements, payments, disputes
@@ -390,7 +391,7 @@ Six-step summary — for the full walkthrough (HTTP vs gRPC, load tuning, termin
 1. `make test` — domain + services without infra  
 2. Core only: `make run-core` + `./scripts/smoke-core.sh`  
 3. Full lifecycle: `make compose-up` (or `compose-infra` + `run-core`) + `make run-sim`  
-4. Gateway reads: mint JWT + curl `/v1/me`, `/v1/cards`  
+4. Gateway reads: mint JWT + curl `/v1/account`, `/v1/cards`  
 5. Statements / payments / disputes: statement-close script + Gateway curls  
 6. Telemetry + load: `compose-telemetry-up` + `run-core-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
 

@@ -9,7 +9,7 @@ Branch: compose-full-stack
 - [x] `make compose-up` starts Kafka + Datomic + Core + Outbox + Gateway
 - [x] `localhost:50052` accepts gRPC (smoke-core or core-grpc.mjs)
 - [x] `localhost:8080` serves Gateway with `GATEWAY_JWT_SECRET=dev-secret` token
-- [x] Outbox container shares `datomic:dev://datomic:4334/ledger` and logs publisher activity after a mutating apply
+- [x] Outbox container shares `datomic:dev://datomic:4334/ledger?password=datomic` and publishes to Kafka outcome topics after a mutating apply
 - [x] `make run-sim` from host still publishes against Compose Kafka (`localhost:9092`)
 - [x] `make compose-telemetry-up` brings Jaeger `:16686` / Prometheus `:9090`
 - [x] `make test` still passes offline
