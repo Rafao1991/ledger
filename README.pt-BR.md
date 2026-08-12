@@ -322,17 +322,19 @@ Exemplo mais pesado: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.
 
 #### SLOs de demo (alvos locais honestos)
 
-Não é SLA de banco de produção. Os números abaixo valem só no cenário local `MODE=load-slo` na sua máquina. Preencha **Medido** depois de rodar telemetria + carga.
+Não é SLA de banco de produção. Os números abaixo valem só no cenário local `MODE=load-slo` na sua máquina (**Medido** com OTel Docker-only, 2026-08-12: `ACCOUNTS=50 EVENTS_PER_ACCOUNT=3` + 40 leituras no Gateway).
 
 | SLO | Alvo | Medido | Sinal |
 | --- | ---- | ------ | ----- |
-| Disponibilidade do Gateway (não-5xx) | ≥ 99% na janela de demo | **100%** (314 reqs, 0 5xx; smoke pré–Docker-only 2026-08-12) | `ledger_gateway_requests_total` |
-| Read p95 | &lt; 300 ms sem carga; documentar sob carga | **~14 ms média** sem carga (~0,9 req/s curl); p95 PromQL não confiável neste export — ver [acceptance](.superpowers/docs/plans/acceptance/plan-11-gateway-otel-acceptance.md) | `ledger_gateway_request_duration_seconds` |
-| Apply auth p95 | Documentar baseline + sob carga | **pendente** — re-medir após OTel Docker-only | `ledger_core_apply_duration_seconds` |
-| Consumer lag | &lt; 30 s no cenário nomeado | Gauge MVP apenas — ver nota | `ledger_consumer_lag` / tooling Kafka |
+| Disponibilidade do Gateway (não-5xx) | ≥ 99% na janela de demo | **100%** (40/40 → 200 na janela) | `ledger_gateway_requests_total` |
+| Latência de read | &lt; 300 ms sem carga; documentar sob carga | **~7 ms média** sob essa carga; **não confiar no p95 PromQL** ainda (buckets OTel padrão começam em `le=5` segundos → artefato ~4,75 s) | `ledger_gateway_request_duration_seconds` |
+| Latência apply auth | Documentar baseline + sob carga | **~15 ms média** (n=150 applies auth); mesma ressalva de p95 do Gateway | `ledger_core_apply_duration_seconds` |
+| Consumer lag | &lt; 30 s no cenário nomeado | **0** (gauge MVP) — ver nota | `ledger_consumer_lag` / tooling Kafka |
 | Double-apply não idempotente | 0 | Coberto por testes unitários (`make test`) | Replay do mesmo `eventId` → mesmo outcome |
 
 **Gauge de consumer lag (MVP):** o consumer in-process zera `ledger_consumer_lag` a cada `process-record` bem-sucedido — proxy de saúde, não lag real de offset Kafka. Para lag de verdade sob carga, use tooling de consumer-group ou métricas Kafka do Java agent.
+
+**Nota p95:** até os histogramas usarem buckets em escala de milissegundos, reporte **médias** (ou timings no cliente). `histogram_quantile(0.95, …)` no export atual engana.
 
 Exemplos PromQL:
 
