@@ -10,27 +10,28 @@ Cada passo prova **uma coisa só**. Só avance quando o passo anterior “passar
 
 ## HTTP vs gRPC — o que roda de verdade?
 
-**Resumo:** hoje quase tudo é **HTTP**, com uma exceção: **Gateway → Core agora roda gRPC de verdade** (o Gateway NestJS é um `ClientGrpc` do `@nestjs/microservices`, gerado via `ts-proto`). Nos demais caminhos, gRPC é o **contrato canônico** no `.proto`, mas o transporte que sobe no laptop é HTTP JSON espelhando esse contrato.
+**Resumo:** o Core expõe **gRPC** em `:50052`. **Gateway → Core** e **ferramentas → Core** (`scripts/core-grpc.mjs`, seed do Simulator) usam gRPC. O consumer Kafka roda **in-process** na JVM do Core e chama `ledger.core.service` diretamente — sem processo Worker separado, sem HTTP-para-si-mesmo. Cliente/Ops → Gateway continua **HTTP REST + JWT**.
 
 ### O que roda hoje
 
 | Caminho | Protocolo | Por quê |
 | -------- | --------- | ------- |
 | Cliente/Ops → **Gateway** (`:8080`) | **HTTP REST + JWT** | API pública (leituras, pagamentos, disputas) |
-| **Worker** → **Core** (`:50051`) | **HTTP JSON** | Worker consome Kafka e chama `apply-auth`, `apply-clear`, etc. |
-| **Simulator** / scripts → **Core** (seed) | **HTTP JSON** | `POST /v1/seed` antes de publicar no Kafka |
+| **Gateway** → **Core** (`:50052`) | **gRPC** | NestJS `ClientGrpc` + stubs `ts-proto` |
+| **Simulator** / scripts → **Core** (seed) | **gRPC** | `LEDGER_CORE_GRPC_URL` / `scripts/core-grpc.mjs` |
 | Simulator → **Kafka** | mensagens Kafka (JSON) | auth / clear / settle / expire / statement-close |
-| Gateway → Core | **gRPC** | Gateway repassa leituras e escritas síncronas via stubs `ts-proto` gerados (`@nestjs/microservices` `ClientGrpc`) |
+| **Kafka** → **Core** (ciclo assíncrono) | **chamada fn in-process** | Thread consumer na mesma JVM chama `ledger.core.service` |
 
-Ao subir o Core você verá algo como *“Ledger Core HTTP JSON on http://0.0.0.0:50051”*. O namespace `ledger.core.grpc-server` implementa **HTTP** que espelha o serviço `LedgerCore` definido em `proto/ledger/v1/core.proto` — o nome é legado do contrato, não do transporte atual.
+Ao subir o Core você verá *"Ledger Core gRPC on 0.0.0.0:50052"* e *"Kafka consumer started in-process (requires broker at KAFKA_BOOTSTRAP)"*. Suba o Kafka com `make compose-up` antes de `make run-core`.
+
 
 ### Onde entra gRPC?
 
 1. **Contrato canônico:** `proto/ledger/v1/core.proto` define `service LedgerCore { rpc Seed… rpc ApplyAuth… }`.
-2. **Codegen opcional:** `./scripts/gen-proto.sh` gera stubs Java em `target/generated` (requer `protoc` + `protoc-gen-grpc-java`).
-3. **Fallback documentado:** enquanto os stubs gRPC não estiverem integrados ao runtime, o mesmo contrato aparece como HTTP JSON na porta `50051`, com corpos em **snake_case** alinhados ao proto.
+2. **Transporte em runtime:** o Core serve gRPC real em `LEDGER_CORE_GRPC_PORT` (padrão `50052`). Gateway, seed do Simulator, scripts de smoke e e2e usam isso.
+3. **Codegen:** `./scripts/gen-proto.sh` (Java) e `apps/gateway` `npm run gen-proto` (TypeScript) geram stubs do mesmo proto.
 
-**Na prática do portfólio:** você não “escolhe” gRPC no dia a dia. Usa HTTP. O proto documenta o shape; HTTP é o transporte atual.
+**Na prática do portfólio:** eventos assíncronos de rede de cartão vão Kafka → consumer in-process do Core; leituras/escritas síncronas vão Gateway HTTP → Core gRPC; seed/smoke usam `node scripts/core-grpc.mjs`.
 
 ### Regra mental
 
@@ -115,7 +116,7 @@ ACCOUNTS=50 EVENTS_PER_ACCOUNT=3 CLEAR_DELAY_MS=100 ./scripts/run-load-slo.sh
 
 O `credit-limit` no `load-slo` sobe automaticamente quando necessário: `max(3000, events_per_account × amount)` — evita `declined` por limite no meio da carga.
 
-**Pré-requisito:** Kafka + Core + Worker rodando. Para medir SLOs, use também `compose-telemetry-up` e os targets `run-*-otel`. Sem Worker, mensagens acumulam no Kafka e o Core não aplica eventos.
+**Pré-requisito:** Kafka + Core rodando (`make compose-up` depois `make run-core`). Para medir SLOs, use também `compose-telemetry-up` e `run-core-otel`. Sem Core, mensagens acumulam no Kafka e eventos não são aplicados.
 
 ---
 
@@ -153,17 +154,18 @@ make test
 
 ---
 
-### Passo 2 — Só o Core (HTTP na mão)
+### Passo 2 — Só o Core (gRPC na mão)
 
-**Objetivo:** Core sozinho; você é o Worker manual com `curl`.
+**Objetivo:** Core sozinho; você dirige escritas com `scripts/core-grpc.mjs`.
 
 **Terminal 1:**
 
 ```bash
+make compose-up    # Kafka obrigatório antes do Core
 make run-core
 ```
 
-Espere log indicando Core HTTP em `:50051`.
+Espere log indicando Core gRPC em `:50052`.
 
 **Terminal 2 — smoke automatizado:**
 
@@ -175,36 +177,31 @@ Espere log indicando Core HTTP em `:50051`.
 
 ```bash
 # 1) Criar cliente/conta/cartão
-curl -X POST http://localhost:50051/v1/seed \
-  -H 'Content-Type: application/json' \
-  -d '{"customer_id":"c1","account_id":"a1","billing_day":5,"cards":[{"card_id":"card-1","credit_limit":3000,"last4":"4242","token":"t"}]}'
+node scripts/core-grpc.mjs seed --json \
+  '{"customer_id":"c1","account_id":"a1","billing_day":5,"cards":[{"card_id":"card-1","credit_limit":3000,"last4":"4242","token":"t"}]}'
 
 # 2) Autorizar R$ 15,00 (1500 unidades menores)
-curl -X POST http://localhost:50051/v1/apply-auth \
-  -H 'Content-Type: application/json' \
-  -d '{"event_id":"e1","account_id":"a1","card_id":"card-1","amount":1500,"currency":"BRL","merchant_name":"Shop","auth_id":"e1"}'
+node scripts/core-grpc.mjs apply-auth --json \
+  '{"event_id":"e1","account_id":"a1","card_id":"card-1","amount":1500,"currency":"BRL","merchant_name":"Shop","auth_id":"e1"}'
 ```
 
 **Sucesso:** resposta com `outcome` tipo `authorized`.
 
 **Experimento extra:** repita o **mesmo** `event_id` — deve devolver o mesmo resultado (idempotência).
 
-**O que você aprende:** Core = único escritor; porta `50051` = HTTP JSON; corpo em snake_case como o proto.
-
-Ainda **não** precisa de Kafka.
+**O que você aprende:** Core = único escritor; porta `50052` = gRPC; JSON snake_case alinhado ao proto.
 
 ---
 
-### Passo 3 — Kafka + Worker + ciclo de cartão
+### Passo 3 — Kafka + Core + ciclo de cartão
 
-Agora a “rede” manda eventos; o Worker traduz para chamadas HTTP ao Core.
+Agora a “rede” manda eventos; o consumer in-process do Core aplica via `ledger.core.service`.
 
 **Ordem (importante):**
 
 1. Infra Kafka  
-2. Core  
-3. Worker  
-4. Simulator  
+2. Core (gRPC + consumer in-process)  
+3. Simulator  
 
 ```bash
 # Terminal 1
@@ -214,20 +211,17 @@ make compose-up
 make run-core
 
 # Terminal 3
-make run-worker
-
-# Terminal 4
 make run-sim
 ```
 
-**O que o sim faz (`MODE=full` padrão):** seed no Core → publica no Kafka auth → (delay) clear → settle, ~10 vezes na conta demo.
+**O que o sim faz (`MODE=full` padrão):** seed no Core via gRPC → publica auth no Kafka → (delay) clear → settle, ~10 vezes na conta demo.
 
-**Olhe os logs do Worker:** linhas `ApplyAuth ok … outcome=authorized` (depois pode aparecer `declined` se `held` passar do limite).
+**Olhe os logs do Core:** linhas `ApplyAuth ok … outcome=authorized` (depois pode aparecer `declined` se `held` passar do limite).
 
 **O que você aprende:**
 
 ```text
-Simulator → tópicos Kafka → Worker → HTTP Core → fatos + projeções
+Simulator → tópicos Kafka → consumer in-process do Core → ledger.core.service → fatos + projeções
 ```
 
 O Gateway **não** entra ainda. Auth/clear/settle **não** são rotas públicas.
@@ -242,7 +236,7 @@ make compose-down
 
 ### Passo 4 — Gateway (o que o “cliente” vê)
 
-O Core (e dados seedados) precisam existir. Worker/Kafka são opcionais se você só for **ler** o que já foi seedado no Passo 2 ou 3.
+O Core (e dados seedados) precisam existir. Kafka é opcional se você só for **ler** o que já foi seedado no Passo 2 ou 3 (mas `make run-core` ainda precisa do Kafka up).
 
 ```bash
 # Terminal 1 — Core (se não estiver rodando)
@@ -254,7 +248,7 @@ make run-gateway
 
 # Terminal 3 — token e leituras
 export GATEWAY_JWT_SECRET=dev-secret
-TOKEN=$(./scripts/mint-demo-jwt.sh)
+TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
 
 curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
 curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
@@ -268,7 +262,7 @@ curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bear
 - Token `ops`:
 
 ```bash
-OPS_TOKEN=$(JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh)
+OPS_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub ops-1 --account-id a1 --roles ops)
 curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $OPS_TOKEN"
 ```
 
@@ -280,7 +274,7 @@ curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bear
 
 Precisa existir **clear real** (saldo aberto). Melhor caminho: completar o Passo 3 com `MODE=full`, ou smoke + apply manual no Core.
 
-**Fechar fatura (assíncrono — Kafka → Worker → Core):**
+**Fechar fatura (assíncrono — Kafka → consumer in-process do Core):**
 
 ```bash
 # Core + Worker + Kafka ligados
@@ -295,8 +289,8 @@ Use `SKIP_SEED=true` se a conta já tem saldo — reseeding zera as projeções.
 export GATEWAY_JWT_SECRET=dev-secret
 make run-gateway
 
-CUSTOMER_TOKEN=$(./scripts/mint-demo-jwt.sh)
-OPS_TOKEN=$(JWT_SUB=ops-1 JWT_ACCOUNT_ID=a1 JWT_ROLES=ops ./scripts/mint-demo-jwt.sh)
+CUSTOMER_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
+OPS_TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub ops-1 --account-id a1 --roles ops)
 
 curl -s -X POST http://localhost:8080/v1/payments \
   -H "Authorization: Bearer $CUSTOMER_TOKEN" \
@@ -340,7 +334,6 @@ make fetch-otel-agent
 
 # Dois terminais com auto-instrumentação (OTel do Gateway está postergado para um plano futuro — NestJS ainda não tem essa integração)
 make run-core-otel
-make run-worker-otel
 export GATEWAY_JWT_SECRET=dev-secret
 make run-gateway
 
@@ -369,15 +362,15 @@ Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#6-telemetri
 ## Mapa mental (resumo)
 
 ```text
-1. make test           → cérebro puro (domínio)
-2. Core + curl         → escritor HTTP, idempotência
-3. Kafka+Worker+sim    → rede async de cartão
-4. Gateway + JWT       → API pública de leitura/escrita sync
-5. statement/pay/disp  → async vs sync no mesmo Core
-6. otel + load-slo     → observar sob N contas local
+1. make test           → cérebro puro do domínio
+2. Core + core-grpc    → escritor gRPC, idempotência
+3. Kafka+Core+sim      → rede de cartão assíncrona (consumer in-process)
+4. Gateway + JWT       → API pública leitura/escrita síncrona
+5. statement/pay/disp  → assíncrono vs síncrono no mesmo Core
+6. otel + load-slo     → observar sob N contas locais
 ```
 
-**gRPC:** leia `proto/ledger/v1/core.proto` e rode `gen-proto.sh` **depois** que HTTP estiver sólido — hoje é espelho de contrato, não o fio que o Worker usa.
+**gRPC:** leia `proto/ledger/v1/core.proto` e rode `gen-proto.sh` depois que o roteiro estiver sólido — é o protocolo de fio para Gateway, ferramentas e seed do Simulator; o ciclo Kafka usa chamadas diretas ao service dentro do Core.
 
 ---
 

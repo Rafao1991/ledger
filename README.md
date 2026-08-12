@@ -18,25 +18,25 @@ It is **not** a production bank. Amounts are integer minor units (e.g. `100` = R
 
 ## What it does (in one paragraph)
 
-You seed a customer/account/card with a credit limit. A **Simulator** (or scripts) publishes lifecycle events to **Kafka**. A **Worker** consumes them and calls **Core**, which appends facts and updates projections (`held`, `openBalance`, `available`). A **Gateway** exposes authenticated HTTP for reads (account, cards, transactions, statements, disputes) and some sync writes (payments, dispute workflow). Statement **close** stays async (Kafka → Worker → Core). Optional OpenTelemetry exports to Jaeger + Prometheus.
+You seed a customer/account/card with a credit limit. A **Simulator** (or scripts) seeds via gRPC and publishes lifecycle events to **Kafka**. **Core** (single JVM) serves gRPC and runs an in-proc Kafka consumer that calls `ledger.core.service` directly, appending facts and updating projections (`held`, `openBalance`, `available`). A **Gateway** exposes authenticated HTTP for reads (account, cards, transactions, statements, disputes) and some sync writes (payments, dispute workflow). Statement **close** stays async (Kafka → Core in-proc consumer). Optional OpenTelemetry exports to Jaeger + Prometheus.
 
 ## Architecture
 
 ```text
                     ┌─────────────┐
-   network-ish      │  Simulator  │  (or publish-*.sh / curl)
+   network-ish      │  Simulator  │  (core-grpc.mjs seed + Kafka publish)
    events           └──────┬──────┘
                            │ Kafka topics
                            ▼
-                    ┌─────────────┐
-                    │   Worker    │
-                    └──────┬──────┘
-                           │ HTTP JSON (Apply*, CloseStatement, …)
-                           ▼
-   Customer/Ops ──► ┌─────────────┐     ┌──────────────┐
-      JWT REST      │   Gateway   │────►│     Core     │──► FactStore
-                    └─────────────┘     │  (:50051)    │    (Datomic)
-                                        └──────────────┘
+   Customer/Ops ──► ┌─────────────────────────────┐
+      JWT REST      │           Core              │──► FactStore
+                    │  gRPC :50052                  │    (Datomic)
+                    │  + in-proc Kafka consumer     │
+                    └──────────────┬────────────────┘
+                                   │ gRPC
+                            ┌──────┴──────┐
+                            │   Gateway   │
+                            └─────────────┘
                            │
                      OTLP (optional)
                            ▼
@@ -45,8 +45,7 @@ You seed a customer/account/card with a credit limit. A **Simulator** (or script
 
 | Component | Role | Default port |
 | --------- | ---- | ------------ |
-| **Core** | Single writer: seed, apply auth/clear/settle/expire, payments, disputes, statements | `50051` (HTTP JSON; gRPC stubs optional) |
-| **Worker** | Consumes Kafka → calls Core | — |
+| **Core** | Single writer + in-proc Kafka consumer: seed, apply auth/clear/settle/expire, payments, disputes, statements | `50052` (gRPC) |
 | **Gateway** | Public JWT API (reads + payment/dispute writes). No auth/clear/settle/close routes | `8080` |
 | **Simulator** | Seeds + publishes demo traffic (`MODE=full`, `expire`, `statement-close`, `load-slo`, …) | — |
 | **Kafka** | Topics for auth / clear / settle / expire / statement-close | `9092` |
@@ -79,23 +78,20 @@ available[c]   = creditLimit[c] − held[c] − openBalance[c]
 
 ## Quick start (full card lifecycle)
 
-Four terminals (or background jobs). Goal: auth → clear → settle for 10 events.
+Three terminals (or background jobs). Goal: auth → clear → settle for 10 events.
 
 ```bash
-# 1) Kafka
+# 1) Kafka (required before Core)
 make compose-up
 
-# 2) Core (HTTP JSON on :50051)
+# 2) Core (gRPC :50052 + in-proc Kafka consumer)
 make run-core
 
-# 3) Worker (consumes Kafka → Core)
-make run-worker
-
-# 4) Simulator (seeds account/card, publishes lifecycle)
+# 3) Simulator (seeds via gRPC, publishes lifecycle to Kafka)
 make run-sim
 ```
 
-**Expect:** Worker logs ~10 `ApplyAuth ok … outcome=authorized` (later ones may `declined` once held exceeds limit), then clear/settle for authorized ones.
+**Expect:** Core logs ~10 `ApplyAuth ok … outcome=authorized` (later ones may `declined` once held exceeds limit), then clear/settle for authorized ones.
 
 Stop infra when done:
 
@@ -117,37 +113,38 @@ Tests are **offline** — no Kafka/collector required.
 
 ### 1. Core (source of truth)
 
-Core owns the fact store and all mutating commands. Until gRPC codegen is wired in your environment, it exposes the same contract as **HTTP JSON** on port `50051` with **snake_case** bodies matching `proto/ledger/v1/core.proto`.
+Core owns the fact store and all mutating commands. It serves **gRPC** (`LedgerCore` in `proto/ledger/v1/core.proto`) and runs the Kafka consumer **in-process** — lifecycle events call `ledger.core.service` directly (no separate Worker JVM).
 
 | Env | Default | Purpose |
 | --- | ------- | ------- |
 | `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-core` | Store URI |
-| `LEDGER_CORE_PORT` | `50051` | Listen port |
+| `LEDGER_CORE_GRPC_PORT` | `50052` | gRPC listen port |
+| `LEDGER_CORE_GRPC_URL` | `localhost:50052` | Client target (Gateway, Simulator seed, `scripts/core-grpc.mjs`) |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` | Kafka broker (**required** — `make run-core` expects a reachable broker) |
 
-- `LEDGER_CORE_GRPC_PORT` — port for the real gRPC server (default `50052`). Runs alongside the HTTP-JSON port above; Gateway and Worker don't use it yet (Plans 08/09).
+Bring Kafka up with `make compose-up` **before** `make run-core`.
 
 ```bash
+make compose-up
 make run-core
 ./scripts/smoke-core.sh
 ```
 
-Manual seed + auth:
+Manual seed + auth (snake_case JSON bodies, same shape as the proto):
 
 ```bash
-curl -X POST http://localhost:50051/v1/seed -H 'Content-Type: application/json' -d \
+node scripts/core-grpc.mjs seed --json \
   '{"customer_id":"c1","account_id":"a1","billing_day":5,"cards":[{"card_id":"card-1","credit_limit":3000,"last4":"4242","token":"t"}]}'
 
-curl -X POST http://localhost:50051/v1/apply-auth -H 'Content-Type: application/json' -d \
+node scripts/core-grpc.mjs apply-auth --json \
   '{"event_id":"e1","account_id":"a1","card_id":"card-1","amount":1500,"currency":"BRL","merchant_name":"Shop","auth_id":"e1"}'
 ```
 
 Generate stubs (optional): `./scripts/gen-proto.sh`
 
-### 2. Worker + Kafka topics
+### 2. Kafka topics (consumed in Core)
 
-Worker maps topics → Core RPCs (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Bring Kafka up with `make compose-up` before `make run-worker`.
-
-Default broker: `localhost:9092` (`KAFKA_BOOTSTRAP`).
+The in-proc consumer maps topics → `ledger.core.service` (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Default broker: `localhost:9092` (`KAFKA_BOOTSTRAP`).
 
 ### 3. Simulator modes
 
@@ -161,7 +158,7 @@ make run-sim
 | Variable | Default | Purpose |
 | -------- | ------- | ------- |
 | `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker |
-| `CORE_URL` | `http://localhost:50051` | Seed / Core HTTP |
+| `LEDGER_CORE_GRPC_URL` | `localhost:50052` | Seed / Core gRPC |
 | `ACCOUNT_ID` | `a1` | Demo account |
 | `CARD_ID` | `card-1` | Demo card |
 | `COUNT` | `10` | Events (auth modes) |
@@ -184,8 +181,6 @@ Read-only-ish public surface with JWT. **No** public `/v1/seed` or `/v1/apply-*`
 | `GATEWAY_JWT_SECRET` | *(required)* | HS256 secret (must match mint script) |
 | `GATEWAY_PORT` | `8080` | Listen port |
 | `GATEWAY_RATE_PER_MIN` | `120` | Per JWT `sub` rate limit |
-
-- `LEDGER_CORE_GRPC_URL` — gRPC target for `apps/ledger`'s Core service (default `localhost:50052`). Replaces the old `CORE_URL` (HTTP) now that the Gateway is a gRPC client.
 
 ```bash
 make run-core
@@ -221,7 +216,7 @@ curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bear
 **Close** (async):
 
 ```bash
-make compose-up && make run-core && make run-worker
+make compose-up && make run-core
 # activity first (smoke-core or MODE=full sim), then:
 MODE=statement-close ./scripts/publish-statement-close.sh
 ```
@@ -264,13 +259,12 @@ Dispute flow: open → review → accept | reject. Credit hits the ledger **only
 
 ### 6. Telemetry & load (optional)
 
-Normal `make run-core` / `run-worker` / `run-gateway` work **without** the Java agent. Use `run-core-otel` / `run-worker-otel` when you want auto-instrumentation + OTLP export (agent pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**). **Gateway OTel is deferred** — the NestJS Gateway has no OTel Node SDK wiring yet (a later plan), so `run-gateway-otel` just prints an error; run the plain `run-gateway` alongside the other two for now.
+Normal `make run-core` / `run-gateway` work **without** the Java agent. Use `run-core-otel` when you want auto-instrumentation + OTLP export for Core and the in-proc consumer (agent pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**). **Gateway OTel is deferred** — the NestJS Gateway has no OTel Node SDK wiring yet (a later plan), so `run-gateway-otel` just prints an error; run the plain `run-gateway` alongside Core for now.
 
 ```bash
 make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
 make fetch-otel-agent
-make run-core-otel
-make run-worker-otel
+make run-core-otel          # Core gRPC + in-proc Kafka consumer
 export GATEWAY_JWT_SECRET=dev-secret
 make run-gateway             # Gateway OTel not wired yet — plain run for now
 ./scripts/run-load-slo.sh   # or MODE=load-slo make run-sim
@@ -305,7 +299,7 @@ Not a production bank SLA. Numbers below apply only under the local `MODE=load-s
 | Consumer lag | &lt; 30 s in named scenario | MVP gauge only — see note | `ledger_consumer_lag` / Kafka tooling |
 | Non-idempotent double-apply | 0 | Covered by unit tests (`make test`) | Replay same `eventId` → identical outcome |
 
-**Consumer lag gauge (MVP):** Worker sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true Kafka offset lag. For real lag under load, use consumer-group tooling or Java-agent Kafka metrics.
+**Consumer lag gauge (MVP):** the in-proc consumer sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true Kafka offset lag. For real lag under load, use consumer-group tooling or Java-agent Kafka metrics.
 
 Example PromQL:
 
@@ -328,7 +322,7 @@ histogram_quantile(0.95, sum(rate(ledger_worker_process_duration_seconds_bucket[
 A laptop cannot host 150M accounts. The story is **partition design**:
 
 - **Shard key = `accountId`** — cards belong to an account; hot-path writes serialize per account.
-- **Horizontal scale** — more Kafka partitions and Core/worker instances keyed by `hash(accountId)`; each partition owns a disjoint account set.
+- **Horizontal scale** — more Kafka partitions and Core instances keyed by `hash(accountId)`; each partition owns a disjoint account set.
 - **Local `N`** (e.g. 1k–10k via `MODE=load-slo`) validates **correctness and latency shape**, not capacity. Throughput at 150M comes from partition count and fleet size — not a bigger single-node Datomic on a dev machine.
 
 ---
@@ -339,7 +333,7 @@ Six-step summary — for the full walkthrough (HTTP vs gRPC, load tuning, termin
 
 1. `make test` — domain + services without infra  
 2. Core only: `make run-core` + `./scripts/smoke-core.sh`  
-3. Full lifecycle: compose + core + worker + `make run-sim`  
+3. Full lifecycle: compose + core + `make run-sim`  
 4. Gateway reads: mint JWT + curl `/v1/me`, `/v1/cards`  
 5. Statements / payments / disputes: statement-close script + Gateway curls  
 6. Telemetry + load: `compose-telemetry-up` + `run-*-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
@@ -354,7 +348,7 @@ libs/
   ledger-store/      # FactStore (memory + Datomic)
   ledger-telemetry/  # OTel helpers (leaf — no domain/store dependency)
 apps/
-  ledger/            # Core (HTTP + main) + Worker (Kafka consumer)
+  ledger/            # Core (gRPC + in-proc Kafka consumer)
   gateway/           # NestJS gateway (TypeScript, gRPC client to Core)
 tools/
   simulator/         # Demo publisher (dev tool, not a deployable app)
