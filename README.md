@@ -324,17 +324,30 @@ Example heavier run: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.
 
 Not a production bank SLA. Numbers below apply only under local `MODE=load-slo` on this machine with Docker-only OTel (**Measured** 2026-08-12).
 
-Scenarios run: `ACCOUNTS=100 EVENTS_PER_ACCOUNT=10` (1k events) and `ACCOUNTS=150 EVENTS_PER_ACCOUNT=8` (1.2k events), plus 40 Gateway reads each; stack on ~4 vCPU / 8 GiB Docker memory.
+Ladder on ~4 vCPU / 8 GiB Docker memory; each step + 40 Gateway reads. Stopped at **550×8** (~68% mem) near a ~70% guardrail.
+
+| Load | Events | Peak RAM (sum containers) |
+| ---- | ------ | ------------------------- |
+| 100×10 | 1.0k | ~3.7 GiB (~48%) |
+| 150×8 | 1.2k | ~4.0 GiB (~51%) |
+| 200×8 | 1.6k | ~4.1 GiB (~53%) |
+| 250×8 | 2.0k | ~4.5 GiB (~57%) |
+| 300×8 | 2.4k | ~4.8 GiB (~60%) |
+| 350×8 | 2.8k | ~4.9 GiB (~61%) |
+| 400×8 | 3.2k | ~5.1 GiB (~63%) |
+| 450×8 | 3.6k | ~5.1 GiB (~64%) |
+| 500×8 | 4.0k | ~5.3 GiB (~66%) |
+| **550×8** | **4.4k** | **~5.4 GiB (~68%)** |
 
 | SLO | Target | Measured | Signal |
 | --- | ------ | -------- | ------ |
-| Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (40/40 → 200 in each demo window) | `ledger_gateway_requests_total` |
-| Read latency | &lt; 300 ms unloaded; document under load | **~5–7 ms mean** at 100×10; **~16–20 ms mean** at 150×8; **do not trust PromQL p95** (default OTel buckets start at `le=5` s → bogus ~4.75 s) | `ledger_gateway_request_duration_seconds` |
-| Apply auth latency | Document baseline + under load | **~5–6 ms mean** at 100×10; **~4–5 ms mean** at 150×8 (same p95 caveat) | `ledger_core_apply_duration_seconds` |
+| Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (40/40 → 200 in every step) | `ledger_gateway_requests_total` |
+| Read latency | &lt; 300 ms unloaded; document under load | **~4–14 ms mean** across ladder (150×8 spiked **~16–20 ms**); **do not trust PromQL p95** (default OTel buckets start at `le=5` s → bogus ~4.75 s) | `ledger_gateway_request_duration_seconds` |
+| Apply auth latency | Document baseline + under load | **~3–6 ms mean** across ladder (same p95 caveat) | `ledger_core_apply_duration_seconds` |
 | Consumer lag | &lt; 30 s in named scenario | **0** (MVP gauge) — see note | `ledger_consumer_lag` / Kafka tooling |
 | Non-idempotent double-apply | 0 | Covered by unit tests (`make test`) | Replay same `eventId` → identical outcome |
 
-**Resource note (that host):** compose idle ~3.2 GiB; under 150×8 peak summed containers ~4 GiB / 8 GiB limit (datomic ~1.2 GiB). Heavier than `200×10` on 8 GiB is risky without heap caps.
+**Resource note (that host):** compose idle ~3.2 GiB; largest consumer is Datomic (~1.3–1.4 GiB at top of ladder). Past ~70% of 8 GiB without heap caps is risky.
 
 **Consumer lag gauge (MVP):** the in-proc consumer sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true Kafka offset lag. For real lag under load, use consumer-group tooling or Java-agent Kafka metrics.
 
