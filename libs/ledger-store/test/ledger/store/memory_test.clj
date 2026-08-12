@@ -249,3 +249,52 @@
                                            :period-facts period-facts :prior-event-result r1})})]
     (is (= r1 r2))
     (is (= 1 (count (p/list-statements-by-account s "acc-1"))))))
+
+(deftest append-with-outbox-enqueues-pending
+  (let [s (seed-store)
+        d1 (auth/decide-auth (auth-ctx s "e-obx-1"))
+        _ (p/append-result!
+           s {:event-id "e-obx-1" :account-id "acc-1" :card-id "card-1" :result d1
+              :outbox {:topic "ledger.auth.outcome"
+                       :payload "{\"eventId\":\"e-obx-1\",\"accountId\":\"acc-1\",\"outcome\":\"authorized\"}"
+                       :event-id "e-obx-1"}})
+        pending (p/list-pending-outbox s)]
+    (is (= 1 (count pending)))
+    (is (= "ledger.auth.outcome" (:topic (first pending))))
+    (is (= :pending (:status (first pending))))
+    (is (= "e-obx-1" (:event-id (first pending))))
+    (is (string? (:id (first pending))))
+    (is (string? (:payload (first pending))))))
+
+(deftest append-prior-event-does-not-enqueue-second-outbox
+  (let [s (seed-store)
+        d1 (auth/decide-auth (auth-ctx s "e-obx-2"))
+        outbox {:topic "ledger.auth.outcome"
+                :payload "{\"eventId\":\"e-obx-2\"}"
+                :event-id "e-obx-2"}
+        _ (p/append-result! s {:event-id "e-obx-2" :account-id "acc-1" :card-id "card-1"
+                               :result d1 :outbox outbox})
+        _ (p/append-result! s {:event-id "e-obx-2" :account-id "acc-1" :card-id "card-1"
+                               :result d1 :outbox outbox})]
+    (is (= 1 (count (p/list-pending-outbox s))))))
+
+(deftest mark-outbox-published-removes-from-pending
+  (let [s (seed-store)
+        d1 (auth/decide-auth (auth-ctx s "e-obx-3"))
+        _ (p/append-result!
+           s {:event-id "e-obx-3" :account-id "acc-1" :card-id "card-1" :result d1
+              :outbox {:topic "ledger.auth.outcome" :payload "{}" :event-id "e-obx-3"}})
+        id (:id (first (p/list-pending-outbox s)))]
+    (p/mark-outbox-published! s id)
+    (is (empty? (p/list-pending-outbox s)))))
+
+(deftest list-pending-outbox-oldest-first
+  (let [s (seed-store)
+        d1 (auth/decide-auth (auth-ctx s "e-a"))
+        d2 (auth/decide-auth (assoc (auth-ctx s "e-b") :event-id "e-b" :auth-id "e-b"))]
+    (p/append-result! s {:event-id "e-a" :account-id "acc-1" :card-id "card-1" :result d1
+                         :outbox {:topic "ledger.auth.outcome" :payload "a" :event-id "e-a"}})
+    (Thread/sleep 2)
+    (p/append-result! s {:event-id "e-b" :account-id "acc-1" :card-id "card-1" :result d2
+                         :outbox {:topic "ledger.auth.outcome" :payload "b" :event-id "e-b"}})
+    (is (= ["e-a" "e-b"] (mapv :event-id (p/list-pending-outbox s))))))

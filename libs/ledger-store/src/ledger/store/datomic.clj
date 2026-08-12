@@ -316,7 +316,7 @@
                    [?f :fact/clear-id ?clear-id]]
                  (d/db conn) card-id clear-id))))
 
-    (append-result! [_ {:keys [event-id account-id card-id result]}]
+    (append-result! [_ {:keys [event-id account-id card-id result outbox]}]
       (if-let [prior (event->result
                       (d/pull (d/db conn) '[*] [:event/id event-id]))]
         prior
@@ -352,9 +352,16 @@
                          (:reason result) (assoc :event/reason (:reason result)))
               ddelta (dispute-delta {:account-id account-id :card-id card-id} result)
               dispute-tx (when ddelta [(dispute->tx ddelta)])
-              statement-tx (when-let [statement (:statement result)] [(statement->tx statement)])]
+              statement-tx (when-let [statement (:statement result)] [(statement->tx statement)])
+              outbox-tx (when outbox
+                          [{:outbox/id (str (java.util.UUID/randomUUID))
+                            :outbox/topic (:topic outbox)
+                            :outbox/payload (:payload outbox)
+                            :outbox/status :pending
+                            :outbox/created-at (java.util.Date.)
+                            :outbox/event-id (:event-id outbox)}])]
           (try
-            @(d/transact conn (into [event-tx] (concat per-card-txs dispute-tx statement-tx)))
+            @(d/transact conn (into [event-tx] (concat per-card-txs dispute-tx statement-tx outbox-tx)))
             result
             (catch Exception e
               (if-let [stored (event->result
@@ -473,7 +480,31 @@
 
     (put-statement! [_ statement-map]
       @(d/transact conn [(statement->tx statement-map)])
-      statement-map)))
+      statement-map)
+
+    (list-pending-outbox [_]
+      (let [db (d/db conn)
+            ids (d/q '[:find ?id ?created
+                       :where
+                       [?e :outbox/status :pending]
+                       [?e :outbox/id ?id]
+                       [?e :outbox/created-at ?created]]
+                     db)]
+        (->> ids
+             (sort-by second)
+             (map (fn [[id _]]
+                    (let [e (d/pull db '[*] [:outbox/id id])]
+                      {:id (:outbox/id e)
+                       :topic (:outbox/topic e)
+                       :payload (:outbox/payload e)
+                       :status (:outbox/status e)
+                       :created-at (:outbox/created-at e)
+                       :event-id (:outbox/event-id e)})))
+             vec)))
+
+    (mark-outbox-published! [_ outbox-id]
+      @(d/transact conn [{:outbox/id outbox-id :outbox/status :published}])
+      nil)))
 
 (defn connect-mem [uri]
   (let [conn (d/connect uri)]

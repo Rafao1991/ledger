@@ -228,3 +228,41 @@
                                                :period-facts period-facts :prior-event-result r1})})]
     (is (= r1 r2))
     (is (= 1 (count (p/list-statements-by-account store "acc-1"))))))
+
+(deftest datomic-append-with-outbox-enqueues-pending
+  (let [store (seed-store (fresh-store "obx-1"))
+        d1 (auth/decide-auth (auth-ctx store "e-obx-1"))
+        _ (p/append-result!
+           store {:event-id "e-obx-1" :account-id "acc-1" :card-id "card-1" :result d1
+                  :outbox {:topic "ledger.auth.outcome"
+                           :payload "{\"eventId\":\"e-obx-1\",\"accountId\":\"acc-1\",\"outcome\":\"authorized\"}"
+                           :event-id "e-obx-1"}})
+        pending (p/list-pending-outbox store)]
+    (is (= 1 (count pending)))
+    (is (= "ledger.auth.outcome" (:topic (first pending))))
+    (is (= :pending (:status (first pending))))
+    (is (= "e-obx-1" (:event-id (first pending))))
+    (is (string? (:id (first pending))))
+    (is (string? (:payload (first pending))))))
+
+(deftest datomic-append-prior-event-does-not-enqueue-second-outbox
+  (let [store (seed-store (fresh-store "obx-2"))
+        d1 (auth/decide-auth (auth-ctx store "e-obx-2"))
+        outbox {:topic "ledger.auth.outcome"
+                :payload "{\"eventId\":\"e-obx-2\"}"
+                :event-id "e-obx-2"}
+        _ (p/append-result! store {:event-id "e-obx-2" :account-id "acc-1" :card-id "card-1"
+                                   :result d1 :outbox outbox})
+        _ (p/append-result! store {:event-id "e-obx-2" :account-id "acc-1" :card-id "card-1"
+                                    :result d1 :outbox outbox})]
+    (is (= 1 (count (p/list-pending-outbox store))))))
+
+(deftest datomic-mark-outbox-published-removes-from-pending
+  (let [store (seed-store (fresh-store "obx-3"))
+        d1 (auth/decide-auth (auth-ctx store "e-obx-3"))
+        _ (p/append-result!
+           store {:event-id "e-obx-3" :account-id "acc-1" :card-id "card-1" :result d1
+                  :outbox {:topic "ledger.auth.outcome" :payload "{}" :event-id "e-obx-3"}})
+        id (:id (first (p/list-pending-outbox store)))]
+    (p/mark-outbox-published! store id)
+    (is (empty? (p/list-pending-outbox store)))))

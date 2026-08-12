@@ -140,4 +140,24 @@
   :db/cardinality :db.cardinality/one}
  {:db/ident :event/payload
   :db/valueType :db.type/string
+  :db/cardinality :db.cardinality/one}
+
+ {:db/ident :outbox/id
+  :db/valueType :db.type/string
+  :db/cardinality :db.cardinality/one
+  :db/unique :db.unique/identity}
+ {:db/ident :outbox/topic
+  :db/valueType :db.type/string
+  :db/cardinality :db.cardinality/one}
+ {:db/ident :outbox/payload
+  :db/valueType :db.type/string
+  :db/cardinality :db.cardinality/one}
+ {:db/ident :outbox/status
+  :db/valueType :db.type/keyword
+  :db/cardinality :db.cardinality/one}
+ {:db/ident :outbox/created-at
+  :db/valueType :db.type/instant
+  :db/cardinality :db.cardinality/one}
+ {:db/ident :outbox/event-id
+  :db/valueType :db.type/string
   :db/cardinality :db.cardinality/one}]

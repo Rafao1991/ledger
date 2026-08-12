@@ -25,4 +25,6 @@
   (open-period-facts [this account-id])
   (get-statement [this statement-id])
   (list-statements-by-account [this account-id])
-  (put-statement! [this statement-map]))
+  (put-statement! [this statement-map])
+  (list-pending-outbox [this])
+  (mark-outbox-published! [this outbox-id]))

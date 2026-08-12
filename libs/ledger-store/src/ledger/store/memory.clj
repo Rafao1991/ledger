@@ -88,7 +88,7 @@
 
 (defn create-store []
   (let [state (atom {:accounts {} :cards {} :facts {} :events {}
-                      :disputes {} :statements {}})]
+                      :disputes {} :statements {} :outbox []})]
     (reify p/FactStore
       (seed-customer! [_ {:keys [customer-id account-id billing-day cards]}]
         (swap! state
@@ -140,7 +140,7 @@
                     #(and (= :settled (:fact-type %))
                           (= clear-id (:clear-id %))))))
 
-      (append-result! [_ {:keys [event-id account-id card-id result]}]
+      (append-result! [_ {:keys [event-id account-id card-id result outbox]}]
         (let [prior (get-in @state [:events event-id])]
           (if prior
             prior
@@ -170,6 +170,16 @@
                                   st)
                              st (if-let [statement (:statement result)]
                                   (assoc-in st [:statements (:statement-id statement)] statement)
+                                  st)
+                             st (if outbox
+                                  (update st :outbox
+                                          (fnil conj [])
+                                          {:id (str (java.util.UUID/randomUUID))
+                                           :topic (:topic outbox)
+                                           :payload (:payload outbox)
+                                           :status :pending
+                                           :created-at (java.util.Date.)
+                                           :event-id (:event-id outbox)})
                                   st)]
                          (assoc-in st [:events event-id] result))))
               result))))
@@ -275,4 +285,22 @@
 
       (put-statement! [_ statement-map]
         (swap! state assoc-in [:statements (:statement-id statement-map)] statement-map)
-        statement-map))))
+        statement-map)
+
+      (list-pending-outbox [_]
+        (->> (:outbox @state)
+             (filter #(= :pending (:status %)))
+             (sort-by :created-at)
+             vec))
+
+      (mark-outbox-published! [_ outbox-id]
+        (swap! state
+               (fn [st]
+                 (update st :outbox
+                         (fn [rows]
+                           (mapv (fn [r]
+                                   (if (= outbox-id (:id r))
+                                     (assoc r :status :published)
+                                     r))
+                                 rows)))))
+        nil))))
