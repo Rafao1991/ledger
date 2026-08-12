@@ -336,7 +336,7 @@ Six-step summary — for the full walkthrough (HTTP vs gRPC, load tuning, termin
 3. Full lifecycle: compose + core + `make run-sim`  
 4. Gateway reads: mint JWT + curl `/v1/me`, `/v1/cards`  
 5. Statements / payments / disputes: statement-close script + Gateway curls  
-6. Telemetry + load: `compose-telemetry-up` + `run-*-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
+6. Telemetry + load: `compose-telemetry-up` + `run-core-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
 
 ## Project layout (high level)
 

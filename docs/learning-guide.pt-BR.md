@@ -36,12 +36,12 @@ Ao subir o Core você verá *"Ledger Core gRPC on 0.0.0.0:50052"* e *"Kafka cons
 ### Regra mental
 
 ```text
-Rede de cartão (auth/clear/settle)  →  Kafka (async)  →  Worker  →  Core HTTP
-Cliente/ops (saldo, fatura, disputa) →  Gateway HTTP JWT  →  Core gRPC
-gRPC                                 →  contrato canônico; fio real no Gateway → Core, espelho opcional nos demais
+Rede de cartão (auth/clear/settle)  →  Kafka  →  consumer in-process do Core  →  ledger.core.service
+Cliente/ops (saldo, fatura)          →  Gateway HTTP JWT  →  Core gRPC
+Ferramentas / seed                   →  Core gRPC (core-grpc.mjs)
 ```
 
-A porta `50051` é a porta “clássica” de gRPC em muitos sistemas, mas **neste repositório ela serve HTTP JSON**.
+O HTTP JSON do Core na porta `50051` foi removido no Plan 09. Não há `run-worker` separado.
 
 ---
 
@@ -277,7 +277,7 @@ Precisa existir **clear real** (saldo aberto). Melhor caminho: completar o Passo
 **Fechar fatura (assíncrono — Kafka → consumer in-process do Core):**
 
 ```bash
-# Core + Worker + Kafka ligados
+# Core + Kafka ligados
 MODE=statement-close SKIP_SEED=true ./scripts/publish-statement-close.sh
 ```
 
