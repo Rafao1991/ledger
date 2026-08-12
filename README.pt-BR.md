@@ -322,15 +322,19 @@ Exemplo mais pesado: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.
 
 #### SLOs de demo (alvos locais honestos)
 
-Não é SLA de banco de produção. Os números abaixo valem só no cenário local `MODE=load-slo` na sua máquina (**Medido** com OTel Docker-only, 2026-08-12: `ACCOUNTS=50 EVENTS_PER_ACCOUNT=3` + 40 leituras no Gateway).
+Não é SLA de banco de produção. Os números abaixo valem só no `MODE=load-slo` local com OTel Docker-only (**Medido** 2026-08-12).
+
+Cenários: `ACCOUNTS=100 EVENTS_PER_ACCOUNT=10` (1k eventos) e `ACCOUNTS=150 EVENTS_PER_ACCOUNT=8` (1,2k eventos), mais 40 leituras no Gateway; stack em ~4 vCPU / 8 GiB de memória Docker.
 
 | SLO | Alvo | Medido | Sinal |
 | --- | ---- | ------ | ----- |
-| Disponibilidade do Gateway (não-5xx) | ≥ 99% na janela de demo | **100%** (40/40 → 200 na janela) | `ledger_gateway_requests_total` |
-| Latência de read | &lt; 300 ms sem carga; documentar sob carga | **~7 ms média** sob essa carga; **não confiar no p95 PromQL** ainda (buckets OTel padrão começam em `le=5` segundos → artefato ~4,75 s) | `ledger_gateway_request_duration_seconds` |
-| Latência apply auth | Documentar baseline + sob carga | **~15 ms média** (n=150 applies auth); mesma ressalva de p95 do Gateway | `ledger_core_apply_duration_seconds` |
+| Disponibilidade do Gateway (não-5xx) | ≥ 99% na janela de demo | **100%** (40/40 → 200 em cada janela) | `ledger_gateway_requests_total` |
+| Latência de read | &lt; 300 ms sem carga; documentar sob carga | **~5–7 ms média** em 100×10; **~16–20 ms média** em 150×8; **não confiar no p95 PromQL** (buckets OTel padrão começam em `le=5` s → artefato ~4,75 s) | `ledger_gateway_request_duration_seconds` |
+| Latência apply auth | Documentar baseline + sob carga | **~5–6 ms média** em 100×10; **~4–5 ms média** em 150×8 (mesma ressalva de p95) | `ledger_core_apply_duration_seconds` |
 | Consumer lag | &lt; 30 s no cenário nomeado | **0** (gauge MVP) — ver nota | `ledger_consumer_lag` / tooling Kafka |
 | Double-apply não idempotente | 0 | Coberto por testes unitários (`make test`) | Replay do mesmo `eventId` → mesmo outcome |
+
+**Recurso (nessa máquina):** compose idle ~3,2 GiB; sob 150×8 pico somado ~4 GiB / limite 8 GiB (datomic ~1,2 GiB). Acima de `200×10` em 8 GiB fica arriscado sem caps de heap.
 
 **Gauge de consumer lag (MVP):** o consumer in-process zera `ledger_consumer_lag` a cada `process-record` bem-sucedido — proxy de saúde, não lag real de offset Kafka. Para lag de verdade sob carga, use tooling de consumer-group ou métricas Kafka do Java agent.
 

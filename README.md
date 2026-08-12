@@ -322,15 +322,19 @@ Example heavier run: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.
 
 #### Demo SLOs (honest local targets)
 
-Not a production bank SLA. Numbers below apply only under the local `MODE=load-slo` scenario on your machine (**Measured** from Docker-only OTel, 2026-08-12: `ACCOUNTS=50 EVENTS_PER_ACCOUNT=3` + 40 Gateway reads).
+Not a production bank SLA. Numbers below apply only under local `MODE=load-slo` on this machine with Docker-only OTel (**Measured** 2026-08-12).
+
+Scenarios run: `ACCOUNTS=100 EVENTS_PER_ACCOUNT=10` (1k events) and `ACCOUNTS=150 EVENTS_PER_ACCOUNT=8` (1.2k events), plus 40 Gateway reads each; stack on ~4 vCPU / 8 GiB Docker memory.
 
 | SLO | Target | Measured | Signal |
 | --- | ------ | -------- | ------ |
-| Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (40/40 → 200 in demo window) | `ledger_gateway_requests_total` |
-| Read latency | &lt; 300 ms unloaded; document under load | **~7 ms mean** under that load; **do not trust PromQL p95** yet (default OTel histogram buckets start at `le=5` seconds → bogus ~4.75 s) | `ledger_gateway_request_duration_seconds` |
-| Apply auth latency | Document baseline + under load | **~15 ms mean** (n=150 auth applies); same p95 caveat as Gateway | `ledger_core_apply_duration_seconds` |
+| Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (40/40 → 200 in each demo window) | `ledger_gateway_requests_total` |
+| Read latency | &lt; 300 ms unloaded; document under load | **~5–7 ms mean** at 100×10; **~16–20 ms mean** at 150×8; **do not trust PromQL p95** (default OTel buckets start at `le=5` s → bogus ~4.75 s) | `ledger_gateway_request_duration_seconds` |
+| Apply auth latency | Document baseline + under load | **~5–6 ms mean** at 100×10; **~4–5 ms mean** at 150×8 (same p95 caveat) | `ledger_core_apply_duration_seconds` |
 | Consumer lag | &lt; 30 s in named scenario | **0** (MVP gauge) — see note | `ledger_consumer_lag` / Kafka tooling |
 | Non-idempotent double-apply | 0 | Covered by unit tests (`make test`) | Replay same `eventId` → identical outcome |
+
+**Resource note (that host):** compose idle ~3.2 GiB; under 150×8 peak summed containers ~4 GiB / 8 GiB limit (datomic ~1.2 GiB). Heavier than `200×10` on 8 GiB is risky without heap caps.
 
 **Consumer lag gauge (MVP):** the in-proc consumer sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true Kafka offset lag. For real lag under load, use consumer-group tooling or Java-agent Kafka metrics.
 
