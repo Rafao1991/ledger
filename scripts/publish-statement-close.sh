@@ -2,14 +2,14 @@
 # Publish one StatementCloseRequested event to ledger.statement.close.requested.
 #
 # Env (optional):
-#   KAFKA_BOOTSTRAP  default localhost:9092
-#   CORE_URL         default http://localhost:50051
-#   ACCOUNT_ID       default a1
-#   EVENT_ID         default sc-1
-#   STATEMENT_ID     optional
-#   SKIP_SEED        default true — Core /v1/seed resets card balances, which
-#                    would empty the period this close is meant to summarize.
-#                    Set SKIP_SEED=false to seed anyway.
+#   KAFKA_BOOTSTRAP       default localhost:9092
+#   LEDGER_CORE_GRPC_URL  default localhost:50052
+#   ACCOUNT_ID            default a1
+#   EVENT_ID              default sc-1
+#   STATEMENT_ID          optional
+#   SKIP_SEED             default true — Core seed resets card balances, which
+#                         would empty the period this close is meant to summarize.
+#                         Set SKIP_SEED=false to seed anyway.
 #
 # Usage:
 #   ./scripts/publish-statement-close.sh

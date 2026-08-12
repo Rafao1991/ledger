@@ -1,10 +1,7 @@
 (ns ledger.core.grpc-native-server
   "Real io.grpc.Server implementing ledger.v1.LedgerCore (proto/ledger/v1/core.proto),
-   generated via `make gen-proto`. Delegates to ledger.core.service exactly like
-   the HTTP-JSON transport (ledger.core.grpc-server) does — same business logic,
-   different wire format. Runs alongside HTTP-JSON on LEDGER_CORE_GRPC_PORT;
-   HTTP-JSON is untouched and stays the only transport Gateway/Worker use until
-   Plans 08/09 land.
+   generated via `make gen-proto`. Delegates to ledger.core.service — sole Core
+   transport on LEDGER_CORE_GRPC_PORT (default 50052).
 
    Status code convention: business rejections stay Status/OK with
    outcome=\"rejected\" in the response body (mirrors HTTP-JSON's 200 +
