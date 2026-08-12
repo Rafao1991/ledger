@@ -49,6 +49,7 @@ fetch-otel-agent:
 run-core-otel: fetch-otel-agent
 	OTEL_SERVICE_NAME=ledger-core \
 	OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
+	OTEL_EXPORTER_OTLP_PROTOCOL=grpc \
 	OTEL_TRACES_EXPORTER=otlp OTEL_METRICS_EXPORTER=otlp \
 	JAVA_TOOL_OPTIONS="-javaagent:$(PWD)/tools/opentelemetry-javaagent.jar" \
 	clojure -M:core
