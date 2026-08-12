@@ -10,19 +10,22 @@
   [& _]
   (tel/current)
   (let [uri (or (System/getenv "LEDGER_DATOMIC_URI") "datomic:mem://ledger-core")
+        kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
+        _ (worker/assert-broker-reachable! kafka-bootstrap)
         store (datomic/connect! {:uri uri})
         service (svc/create-service store)
         grpc-port (some-> (System/getenv "LEDGER_CORE_GRPC_PORT") Integer/parseInt)
         stop-grpc! (apply grpc-server/start-server! service
                           (cond-> []
                             grpc-port (conj :port grpc-port)))
-        consumer-thread (doto (Thread. #(worker/run-consumer! :service service))
+        consumer-thread (doto (Thread. #(worker/run-consumer! :service service
+                                                              :kafka-bootstrap kafka-bootstrap))
                           (.setName "ledger-kafka-consumer")
                           (.setDaemon true)
                           (.start))]
     (println (str "Ledger Core gRPC on 0.0.0.0:" (or grpc-port 50052)))
     (println (str "Datomic URI: " uri))
-    (println "Kafka consumer started in-process (requires broker at KAFKA_BOOTSTRAP)")
+    (println (str "Kafka consumer started in-process (bootstrap " kafka-bootstrap ")"))
     (.addShutdownHook (Runtime/getRuntime)
                       (Thread. #(do (println "Shutting down Core...")
                                     (stop-grpc! :timeout 100)

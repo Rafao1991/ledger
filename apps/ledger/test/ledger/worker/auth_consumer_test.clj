@@ -105,3 +105,12 @@
         commit-fn #(swap! committed conj %)]
     (c/process-batch! process-fn commit-fn records)
     (is (= [:r1] @committed))))
+
+(deftest assert-broker-reachable-fails-loudly-when-down
+  (let [ex (try
+             (c/assert-broker-reachable! "127.0.0.1:1" 500)
+             nil
+             (catch Exception e e))]
+    (is (some? ex))
+    (is (re-find #"Kafka broker unreachable" (ex-message ex)))
+    (is (= "127.0.0.1:1" (:kafka-bootstrap (ex-data ex))))))

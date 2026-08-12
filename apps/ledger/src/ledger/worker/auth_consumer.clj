@@ -3,7 +3,10 @@
             [clojure.string :as str]
             [ledger.core.service :as svc]
             [ledger.telemetry :as tel])
-  (:import (org.apache.kafka.clients.consumer ConsumerConfig ConsumerRecords KafkaConsumer OffsetAndMetadata)
+  (:import (java.util Properties)
+           (java.util.concurrent TimeUnit)
+           (org.apache.kafka.clients.admin AdminClientConfig KafkaAdminClient)
+           (org.apache.kafka.clients.consumer ConsumerConfig ConsumerRecords KafkaConsumer OffsetAndMetadata)
            (org.apache.kafka.common TopicPartition)
            (org.apache.kafka.common.serialization StringDeserializer)))
 
@@ -173,6 +176,28 @@
    ConsumerConfig/KEY_DESERIALIZER_CLASS_CONFIG (.getName StringDeserializer)
    ConsumerConfig/VALUE_DESERIALIZER_CLASS_CONFIG (.getName StringDeserializer)
    ConsumerConfig/AUTO_OFFSET_RESET_CONFIG "earliest"})
+
+(defn assert-broker-reachable!
+  "Fail loudly if Kafka is unreachable. Call before starting gRPC so Core
+  never serves without a working consumer (Plan 09 always-on requirement)."
+  ([bootstrap] (assert-broker-reachable! bootstrap 3000))
+  ([bootstrap timeout-ms]
+   (let [props (doto (Properties.)
+                 (.put AdminClientConfig/BOOTSTRAP_SERVERS_CONFIG bootstrap)
+                 (.put AdminClientConfig/REQUEST_TIMEOUT_MS_CONFIG (str timeout-ms))
+                 (.put AdminClientConfig/DEFAULT_API_TIMEOUT_MS_CONFIG (str timeout-ms)))
+         admin (KafkaAdminClient/create props)]
+     (try
+       (-> admin .describeCluster .nodes (.get timeout-ms TimeUnit/MILLISECONDS))
+       true
+       (catch Exception e
+         (throw (ex-info
+                 (str "Kafka broker unreachable at " bootstrap
+                      " — run `make compose-up` before `make run-core`")
+                 {:kafka-bootstrap bootstrap}
+                 e)))
+       (finally
+         (.close admin))))))
 
 (defn records-seq
   [^ConsumerRecords records]
