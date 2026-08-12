@@ -1,5 +1,6 @@
 (ns ledger.core.service-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.data.json :as json]
+            [clojure.test :refer [deftest is]]
             [ledger.store.memory :as mem]
             [ledger.store.protocol :as store]
             [ledger.core.service :as svc]
@@ -363,3 +364,53 @@
     (is (= 1000 (get-in close-r1 [:statement :total-due])))
     (is (= 1 (count statements)))
     (is (= statement-id (:statement-id (svc/get-statement service "a1" statement-id))))))
+
+(deftest apply-auth-enqueues-outbox
+  (let [{:keys [store service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-obx" :account-id "a1" :card-id "card-1"
+                                    :amount 100 :currency "BRL" :auth-id "e-obx"})
+        pending (store/list-pending-outbox store)
+        body (json/read-str (:payload (first pending)))]
+    (is (= 1 (count pending)))
+    (is (= "ledger.auth.outcome" (:topic (first pending))))
+    (is (= "authorized" (get body "outcome")))
+    (is (= "e-obx" (get body "eventId")))))
+
+(deftest apply-auth-prior-event-does-not-enqueue-again
+  (let [{:keys [store service]} (seed-service)
+        cmd {:event-id "e-obx2" :account-id "a1" :card-id "card-1"
+             :amount 100 :currency "BRL" :auth-id "e-obx2"}
+        _ (svc/apply-auth! service cmd)
+        _ (svc/apply-auth! service cmd)]
+    (is (= 1 (count (store/list-pending-outbox store))))))
+
+(deftest seed-does-not-enqueue-outbox
+  (let [store (mem/create-store)
+        s (svc/create-service store)
+        _ (svc/seed! s {:customer-id "c1" :account-id "a1" :billing-day 5
+                        :cards [{:card-id "card-1" :credit-limit 3000 :last4 "4242" :token "t"}]})]
+    (is (empty? (store/list-pending-outbox store)))))
+
+(deftest declined-auth-still-enqueues-outbox
+  (let [store (mem/create-store)
+        s (svc/create-service store)
+        _ (svc/seed! s {:customer-id "c1" :account-id "a1" :billing-day 5
+                        :cards [{:card-id "card-1" :credit-limit 100 :last4 "4242" :token "t"}]})
+        r (svc/apply-auth! s {:event-id "e-dec" :account-id "a1" :card-id "card-1"
+                              :amount 9999 :currency "BRL" :auth-id "e-dec"})
+        pending (store/list-pending-outbox store)
+        body (json/read-str (:payload (first pending)))]
+    (is (= :declined (:outcome r)))
+    (is (= 1 (count pending)))
+    (is (= "declined" (get body "outcome")))))
+
+(deftest open-dispute-enqueues-outbox
+  (let [{:keys [store service]} (cleared-service)
+        _ (svc/open-dispute! service {:event-id "e-open-obx" :account-id "a1" :card-id "card-1"
+                                      :clear-id "e-clear"})
+        pending (store/list-pending-outbox store)
+        dispute-entries (filter #(= "ledger.dispute.outcome" (:topic %)) pending)
+        body (json/read-str (:payload (first dispute-entries)))]
+    (is (pos? (count dispute-entries)))
+    (is (= "open" (get body "action")))
+    (is (= "opened" (get body "outcome")))))

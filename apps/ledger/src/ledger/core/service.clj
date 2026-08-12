@@ -11,6 +11,7 @@
             [ledger.domain.read :as read]
             [ledger.domain.projections :as proj]
             [ledger.core.locks :as locks]
+            [ledger.outbox.envelope :as envelope]
             [ledger.telemetry :as tel]))
 
 (defn create-service
@@ -107,7 +108,8 @@
                  {:event-id event-id
                   :account-id account-id
                   :card-id card-id
-                  :result decision})))))))))
+                  :result decision
+                  :outbox (envelope/for-auth event-id account-id decision)})))))))))
 
 (defn apply-clear!
   [service {:keys [event-id account-id card-id auth-id] :as cmd}]
@@ -133,7 +135,8 @@
                  {:event-id event-id
                   :account-id account-id
                   :card-id card-id
-                  :result decision})))))))))
+                  :result decision
+                  :outbox (envelope/for-clear event-id account-id decision)})))))))))
 
 (defn apply-settle!
   [service {:keys [event-id account-id card-id clear-id] :as cmd}]
@@ -161,7 +164,8 @@
                  {:event-id event-id
                   :account-id account-id
                   :card-id card-id
-                  :result decision})))))))))
+                  :result decision
+                  :outbox (envelope/for-settle event-id account-id decision)})))))))))
 
 (defn apply-expire!
   [service {:keys [event-id account-id card-id auth-id] :as cmd}]
@@ -187,7 +191,8 @@
                  {:event-id event-id
                   :account-id account-id
                   :card-id card-id
-                  :result decision})))))))))
+                  :result decision
+                  :outbox (envelope/for-expire event-id account-id decision)})))))))))
 
 (defn record-payment!
   [service {:keys [event-id account-id card-id] :as cmd}]
@@ -212,7 +217,8 @@
                      {:event-id event-id
                       :account-id account-id
                       :card-id card-id
-                      :result decision})))))))))))
+                      :result decision
+                      :outbox (envelope/for-payment event-id account-id card-id decision)})))))))))))
 
 (defn open-dispute!
   [service {:keys [event-id account-id card-id clear-id dispute-id] :as cmd}]
@@ -250,10 +256,11 @@
                      {:event-id event-id
                       :account-id account-id
                       :card-id card-id
-                      :result decision})))))))))))
+                      :result decision
+                      :outbox (envelope/for-dispute event-id account-id decision "open")})))))))))))
 
 (defn- transition-dispute!
-  [service span-name {:keys [event-id account-id dispute-id] :as cmd} decide-fn]
+  [service span-name {:keys [event-id account-id dispute-id] :as cmd} decide-fn action]
   (with-apply-span! span-name account-id
     (fn []
       (with-event-id
@@ -273,26 +280,28 @@
                     ;; card, so a forbidden caller must return before touching the store.
                     (if mismatched?
                       (dispute-forbidden-rejection dispute-id)
-                      (store/append-result!
-                       st
-                       {:event-id event-id
-                        :account-id account-id
-                        :card-id (:card-id dispute)
-                        :result (decide-fn (assoc cmd
-                                                  :dispute dispute
-                                                  :prior-event-result nil))}))))))))))))
+                      (let [decision (decide-fn (assoc cmd
+                                                       :dispute dispute
+                                                       :prior-event-result nil))]
+                        (store/append-result!
+                         st
+                         {:event-id event-id
+                          :account-id account-id
+                          :card-id (:card-id dispute)
+                          :result decision
+                          :outbox (envelope/for-dispute event-id account-id decision action)})))))))))))))
 
 (defn start-dispute-review!
   [service cmd]
-  (transition-dispute! service "ledger.start_dispute_review" cmd dispute/decide-start-review))
+  (transition-dispute! service "ledger.start_dispute_review" cmd dispute/decide-start-review "review"))
 
 (defn accept-dispute!
   [service cmd]
-  (transition-dispute! service "ledger.accept_dispute" cmd dispute/decide-accept-dispute))
+  (transition-dispute! service "ledger.accept_dispute" cmd dispute/decide-accept-dispute "accept"))
 
 (defn reject-dispute!
   [service cmd]
-  (transition-dispute! service "ledger.reject_dispute" cmd dispute/decide-reject-dispute))
+  (transition-dispute! service "ledger.reject_dispute" cmd dispute/decide-reject-dispute "reject"))
 
 (defn close-statement!
   [service {:keys [event-id account-id] :as cmd}]
@@ -321,7 +330,8 @@
                      {:event-id event-id
                       :account-id account-id
                       :card-id nil
-                      :result decision})))))))))))
+                      :result decision
+                      :outbox (envelope/for-statement-close event-id account-id decision)})))))))))))
 
 (defn list-statements
   [service account-id]
