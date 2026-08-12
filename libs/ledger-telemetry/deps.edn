@@ -1,9 +1,9 @@
 {:paths ["src"]
  :deps {org.clojure/clojure {:mvn/version "1.12.0"}
-        io.opentelemetry/opentelemetry-api {:mvn/version "1.43.0"}
-        io.opentelemetry/opentelemetry-sdk {:mvn/version "1.43.0"}
-        io.opentelemetry/opentelemetry-exporter-otlp {:mvn/version "1.43.0"}
-        io.opentelemetry/opentelemetry-sdk-extension-autoconfigure {:mvn/version "1.43.0"}}
+        io.opentelemetry/opentelemetry-api {:mvn/version "1.64.0"}
+        io.opentelemetry/opentelemetry-sdk {:mvn/version "1.64.0"}
+        io.opentelemetry/opentelemetry-exporter-otlp {:mvn/version "1.64.0"}
+        io.opentelemetry/opentelemetry-sdk-extension-autoconfigure {:mvn/version "1.64.0"}}
  :aliases
  {:test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner

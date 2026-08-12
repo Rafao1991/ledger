@@ -1,4 +1,4 @@
-FROM node:20-bookworm AS build
+FROM node:24-bookworm AS build
 
 ARG PROTOC_VERSION=35.0
 
@@ -6,8 +6,8 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends curl unzip ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && curl -fsSL \
-    "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" \
-    -o /tmp/protoc.zip \
+  "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" \
+  -o /tmp/protoc.zip \
   && unzip -q /tmp/protoc.zip -d /usr/local \
   && rm /tmp/protoc.zip
 
@@ -24,7 +24,7 @@ RUN mkdir -p /workspace/tools/protoc-${PROTOC_VERSION}/bin \
   && chmod +x /workspace/scripts/gen-proto-ts.sh \
   && npm run build
 
-FROM node:20-bookworm-slim
+FROM node:24-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /workspace/proto /proto

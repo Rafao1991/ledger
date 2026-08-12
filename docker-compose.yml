@@ -1,6 +1,6 @@
 services:
   kafka:
-    image: apache/kafka:3.8.1
+    image: apache/kafka:4.3.0
     hostname: kafka
     ports:
       - "9092:9092"
@@ -105,7 +105,7 @@ services:
 
   otel-collector:
     profiles: [telemetry]
-    image: otel/opentelemetry-collector-contrib:0.96.0
+    image: otel/opentelemetry-collector-contrib:0.155.0
     command: ["--config=/etc/otel-collector-config.yaml"]
     volumes:
       - ./otel/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
@@ -117,15 +117,13 @@ services:
 
   jaeger:
     profiles: [telemetry]
-    image: jaegertracing/all-in-one:1.57
-    environment:
-      COLLECTOR_OTLP_ENABLED: "true"
+    image: jaegertracing/jaeger:2.20.0
     ports:
       - "16686:16686"
 
   prometheus:
     profiles: [telemetry]
-    image: prom/prometheus:v2.51.2
+    image: prom/prometheus:v3.13.2
     volumes:
       - ./otel/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:

@@ -1,6 +1,6 @@
 {:paths ["src"]
  :deps {org.clojure/clojure {:mvn/version "1.12.0"}
-        com.datomic/peer {:mvn/version "1.0.7277"}
+        com.datomic/peer {:mvn/version "1.0.7622"}
         com.datomic/local {:mvn/version "1.0.301"}}
  :aliases
  {:test {:extra-paths ["test"]

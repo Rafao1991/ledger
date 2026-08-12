@@ -3,7 +3,7 @@
         ledger/ledger-domain {:local/root "../../libs/ledger-domain"}
         ledger/ledger-store {:local/root "../../libs/ledger-store"}
         ledger/ledger-telemetry {:local/root "../../libs/ledger-telemetry"}
-        org.apache.kafka/kafka-clients {:mvn/version "3.8.0"}
+        org.apache.kafka/kafka-clients {:mvn/version "4.3.1"}
         org.clojure/data.json {:mvn/version "2.5.1"}
         camel-snake-kebab/camel-snake-kebab {:mvn/version "0.4.3"}
         io.grpc/grpc-netty-shaded {:mvn/version "1.83.1"}
