@@ -13,7 +13,6 @@
         com.google.protobuf/protobuf-java {:mvn/version "4.35.0"}}
  :aliases
  {:core {:main-opts ["-m" "ledger.core.main"]}
-  :worker {:main-opts ["-m" "ledger.worker.main"]}
   :test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}

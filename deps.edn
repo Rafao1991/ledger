@@ -3,8 +3,6 @@
  :aliases
  {:core {:extra-deps {ledger/ledger-app {:local/root "apps/ledger"}}
          :main-opts ["-m" "ledger.core.main"]}
-  :worker {:extra-deps {ledger/ledger-app {:local/root "apps/ledger"}}
-           :main-opts ["-m" "ledger.worker.main"]}
   :gateway {:extra-deps {ledger/gateway-app {:local/root "apps/gateway"}}
             :main-opts ["-m" "ledger.gateway.main"]}
   :mint-jwt {:extra-deps {ledger/gateway-app {:local/root "apps/gateway"}}

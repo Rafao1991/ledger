@@ -3,7 +3,8 @@
             [ledger.core.grpc-server :as http-server]
             [ledger.core.service :as svc]
             [ledger.store.datomic :as datomic]
-            [ledger.telemetry :as tel])
+            [ledger.telemetry :as tel]
+            [ledger.worker.auth-consumer :as worker])
   (:gen-class))
 
 (defn -main
@@ -23,14 +24,20 @@
                               grpc-port (conj :port grpc-port)))
                      (catch Throwable t
                        (stop-http! :timeout 100)
-                       (throw t)))]
+                       (throw t)))
+        consumer-thread (doto (Thread. #(worker/run-consumer! :service service))
+                          (.setName "ledger-kafka-consumer")
+                          (.setDaemon true)
+                          (.start))]
     (println (str "Ledger Core HTTP JSON on http://0.0.0.0:"
                   (or http-port 50051)
                   " (proto contract: proto/ledger/v1/core.proto)"))
     (println (str "Ledger Core gRPC on 0.0.0.0:" (or grpc-port 50052)))
     (println (str "Datomic URI: " uri))
+    (println "Kafka consumer started in-process (requires broker at KAFKA_BOOTSTRAP)")
     (.addShutdownHook (Runtime/getRuntime)
                       (Thread. #(do (println "Shutting down Core...")
                                     (stop-http! :timeout 100)
-                                    (stop-grpc! :timeout 100))))
+                                    (stop-grpc! :timeout 100)
+                                    (.interrupt consumer-thread))))
     @(promise)))

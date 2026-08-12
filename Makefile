@@ -1,4 +1,4 @@
-.PHONY: test gen-proto run-core run-worker run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-worker-otel run-gateway-otel
+.PHONY: test gen-proto run-core run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-gateway-otel
 
 MODULES := libs/ledger-domain libs/ledger-store libs/ledger-telemetry apps/ledger tools/simulator
 
@@ -31,9 +31,6 @@ compose-telemetry-down:
 run-core: gen-proto
 	clojure -M:core
 
-run-worker:
-	clojure -M:worker
-
 run-sim:
 	clojure -M:simulator
 
@@ -49,13 +46,6 @@ run-core-otel: fetch-otel-agent
 	OTEL_TRACES_EXPORTER=otlp OTEL_METRICS_EXPORTER=otlp \
 	JAVA_TOOL_OPTIONS="-javaagent:$(PWD)/tools/opentelemetry-javaagent.jar" \
 	clojure -M:core
-
-run-worker-otel: fetch-otel-agent
-	OTEL_SERVICE_NAME=ledger-worker \
-	OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
-	OTEL_TRACES_EXPORTER=otlp OTEL_METRICS_EXPORTER=otlp \
-	JAVA_TOOL_OPTIONS="-javaagent:$(PWD)/tools/opentelemetry-javaagent.jar" \
-	clojure -M:worker
 
 run-gateway-otel:
 	@echo "run-gateway-otel: not yet supported — Gateway OTel Node SDK instrumentation is deferred to a later plan (NestJS Gateway has no OTel wiring yet). Use 'make run-gateway' without OTel for now." >&2
