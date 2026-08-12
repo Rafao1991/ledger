@@ -42,6 +42,20 @@ Tooling / seed                    →  Core gRPC (core-grpc.mjs)
 
 HTTP-JSON Core on port `50051` was removed in Plan 09. There is no separate `run-worker`.
 
+### Outbox (outcome topics)
+
+Successful mutating applies (except seed) enqueue an outbox row in the same store transaction. A separate JVM (`make run-outbox`) polls pending rows and publishes JSON to outcome topics (`ledger.auth.outcome`, `ledger.clear.outcome`, … — see [README §3](../README.md#3-outbox-outcome-topics)).
+
+| Env | Default | Purpose |
+| --- | ------- | ------- |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker (required) |
+| `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-outbox` | Must match Core for multi-JVM drain |
+| `OUTBOX_POLL_MS` | `500` | Poll interval |
+
+**Warning:** `datomic:mem://` is process-local — Core and outbox need the same **durable** URI when run as separate processes.
+
+**Smoke:** `./scripts/smoke-outbox.sh` after `make compose-up` — single JVM (memory store + real Kafka); Core not required.
+
 ---
 
 ## How to tune load (lighter or heavier)
@@ -350,7 +364,7 @@ ACCOUNTS=100 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh
 | Jaeger | <http://localhost:16686> |
 | Prometheus | <http://localhost:9090> |
 
-See PromQL examples in the [main README](../README.md#6-telemetry-and-load-optional) (`ledger_core_apply_duration_seconds`, `ledger_gateway_requests_total`, etc.).
+See PromQL examples in the [main README](../README.md#7-telemetry--load-optional) (`ledger_core_apply_duration_seconds`, `ledger_gateway_requests_total`, etc.).
 
 **Warning:** `make compose-telemetry-down` tears down the **entire** compose project (including Kafka, with volumes).
 

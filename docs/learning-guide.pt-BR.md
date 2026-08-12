@@ -43,6 +43,20 @@ Ferramentas / seed                   →  Core gRPC (core-grpc.mjs)
 
 O HTTP JSON do Core na porta `50051` foi removido no Plan 09. Não há `run-worker` separado.
 
+### Outbox (tópicos de outcome)
+
+Applies mutantes bem-sucedidos (exceto seed) enfileiram uma linha de outbox na mesma transação do store. Uma JVM separada (`make run-outbox`) faz poll das linhas pendentes e publica JSON nos tópicos de outcome (`ledger.auth.outcome`, `ledger.clear.outcome`, … — ver [README §3](../README.pt-BR.md#3-outbox-tópicos-de-outcome)).
+
+| Env | Padrão | Uso |
+| --- | ------ | --- |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker (obrigatório) |
+| `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-outbox` | Deve bater com o Core para drain multi-JVM |
+| `OUTBOX_POLL_MS` | `500` | Intervalo de poll |
+
+**Atenção:** `datomic:mem://` é local ao processo — Core e outbox precisam da mesma URI **durável** quando rodados em processos separados.
+
+**Smoke:** `./scripts/smoke-outbox.sh` após `make compose-up` — single JVM (memory store + Kafka real); Core não necessário.
+
 ---
 
 ## Como customizar a carga (mais ou menos agressiva)
@@ -351,7 +365,7 @@ ACCOUNTS=100 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh
 | Jaeger | <http://localhost:16686> |
 | Prometheus | <http://localhost:9090> |
 
-Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#6-telemetria-e-carga-opcional) (`ledger_core_apply_duration_seconds`, `ledger_gateway_requests_total`, etc.).
+Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#7-telemetria-e-carga-opcional) (`ledger_core_apply_duration_seconds`, `ledger_gateway_requests_total`, etc.).
 
 **Cuidado:** `make compose-telemetry-down` derruba o projeto compose **inteiro** (incluindo Kafka, com volumes).
 

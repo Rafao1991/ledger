@@ -146,7 +146,43 @@ Generate stubs (optional): `./scripts/gen-proto.sh`
 
 The in-proc consumer maps topics → `ledger.core.service` (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Default broker: `localhost:9092` (`KAFKA_BOOTSTRAP`).
 
-### 3. Simulator modes
+### 3. Outbox (outcome topics)
+
+After each successful mutating apply (except seed), Core enqueues an outbox row in the same store transaction. A **separate JVM** drains pending rows to Kafka outcome topics:
+
+| Topic | Command |
+| ----- | ------- |
+| `ledger.auth.outcome` | `apply-auth!` |
+| `ledger.clear.outcome` | `apply-clear!` |
+| `ledger.settle.outcome` | `apply-settle!` |
+| `ledger.auth.expire.outcome` | `apply-expire!` |
+| `ledger.statement.close.outcome` | `close-statement!` |
+| `ledger.payment.outcome` | `record-payment!` |
+| `ledger.dispute.outcome` | dispute actions (`action` field in payload) |
+
+```bash
+make compose-up
+export LEDGER_DATOMIC_URI=datomic:mem://ledger-shared   # same URI as Core for multi-JVM drain
+make run-core          # terminal 1
+make run-outbox        # terminal 2
+```
+
+| Env | Default | Purpose |
+| --- | ------- | ------- |
+| `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker (**required** — publisher fails loudly if unreachable) |
+| `LEDGER_DATOMIC_URI` | `datomic:mem://ledger-outbox` | Store shared with Core |
+| `OUTBOX_POLL_MS` | `500` | Poll interval between drain cycles |
+
+**Warning:** default `datomic:mem://` is **process-local**. Core and the outbox publisher must use the **same durable URI** for multi-JVM drain; otherwise the publisher sees an empty outbox.
+
+Single-JVM smoke (memory store + real Kafka; Core not required):
+
+```bash
+make compose-up
+./scripts/smoke-outbox.sh
+```
+
+### 4. Simulator modes
 
 ```bash
 make run-sim
@@ -172,7 +208,7 @@ make run-sim
 `MODE=expire`: auth → expire (held returns to 0).  
 `MODE=statement-close`: publish close request (prefer `SKIP_SEED=true` if balances already exist — reseeding wipes projections).
 
-### 4. Gateway (public API)
+### 5. Gateway (public API)
 
 Read-only-ish public surface with JWT. **No** public `/v1/seed` or `/v1/apply-*`. Sync writes: payments + disputes. Statement close is **not** exposed (async only).
 
@@ -211,7 +247,7 @@ curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
 curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bearer $TOKEN"
 ```
 
-### 5. Statements, payments, disputes
+### 6. Statements, payments, disputes
 
 **Close** (async):
 
@@ -257,7 +293,7 @@ curl -s http://localhost:8080/v1/disputes -H "Authorization: Bearer $CUSTOMER_TO
 
 Dispute flow: open → review → accept | reject. Credit hits the ledger **only on accept**. Sync mutating routes require `Idempotency-Key`.
 
-### 6. Telemetry & load (optional)
+### 7. Telemetry & load (optional)
 
 Normal `make run-core` / `run-gateway` work **without** the Java agent. Use `run-core-otel` when you want auto-instrumentation + OTLP export for Core and the in-proc consumer (agent pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**). **Gateway OTel is deferred** — the NestJS Gateway has no OTel Node SDK wiring yet (a later plan), so `run-gateway-otel` just prints an error; run the plain `run-gateway` alongside Core for now.
 
