@@ -1,4 +1,4 @@
-.PHONY: test gen-proto run-core run-outbox run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-gateway-otel
+.PHONY: test gen-proto run-core run-outbox run-sim run-gateway compose-up compose-infra compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-gateway-otel
 
 MODULES := libs/ledger-domain libs/ledger-store libs/ledger-telemetry apps/ledger tools/simulator
 
@@ -16,8 +16,12 @@ test: gen-proto
 	@echo "==> apps/gateway"
 	@(cd apps/gateway && npm test) || exit 1
 
-compose-up:
-	docker compose up -d
+compose-infra:
+	docker compose up -d kafka
+
+# Until Task 5 wires apps: compose-up aliases infra so host workflows do not break mid-branch.
+# Task 5 will change compose-up to the full demo stack.
+compose-up: compose-infra
 
 compose-down:
 	docker compose down -v
