@@ -54,5 +54,9 @@ run-core-otel: fetch-otel-agent
 	clojure -M:core
 
 run-gateway-otel:
-	@echo "run-gateway-otel: not yet supported — Gateway OTel Node SDK instrumentation is deferred to a later plan (NestJS Gateway has no OTel wiring yet). Use 'make run-gateway' without OTel for now." >&2
-	@exit 1
+	cd apps/gateway && \
+	OTEL_SERVICE_NAME=ledger-gateway \
+	OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
+	OTEL_TRACES_EXPORTER=otlp \
+	OTEL_METRICS_EXPORTER=otlp \
+	npm run start:otel

@@ -1,0 +1,1 @@
+export const TELEMETRY_RECORDER = Symbol('TELEMETRY_RECORDER');

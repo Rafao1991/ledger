@@ -316,14 +316,14 @@ Dispute flow: open → review → accept | reject. Credit hits the ledger **only
 
 ### 7. Telemetry & load (optional)
 
-Normal `make run-core` / `run-gateway` work **without** the Java agent. Use `run-core-otel` when you want auto-instrumentation + OTLP export for Core and the in-proc consumer (agent pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**). **Gateway OTel is deferred** — the NestJS Gateway has no OTel Node SDK wiring yet (a later plan), so `run-gateway-otel` just prints an error; run the plain `run-gateway` alongside Core for now.
+Normal `make run-core` / `run-gateway` work **without** telemetry export. Use `run-core-otel` for Core and the in-proc consumer with the Java agent (pin: `scripts/fetch-otel-agent.sh`, currently **v2.9.0**). Use `run-gateway-otel` for the NestJS Gateway with the Node OTel SDK (not the Java agent).
 
 ```bash
 make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
 make fetch-otel-agent
-make run-core-otel          # Core gRPC + in-proc Kafka consumer
+make run-core-otel          # Core gRPC + in-proc Kafka consumer (Java agent)
 export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway             # Gateway OTel not wired yet — plain run for now
+make run-gateway-otel       # Gateway with Node OTel SDK
 ./scripts/run-load-slo.sh   # or MODE=load-slo make run-sim
 ```
 
@@ -350,9 +350,9 @@ Not a production bank SLA. Numbers below apply only under the local `MODE=load-s
 
 | SLO | Target | Measured | Signal |
 | --- | ------ | -------- | ------ |
-| Gateway availability (non-5xx) | ≥ 99% in demo window | *(run `compose-telemetry-up` + load, then PromQL)* | `ledger_gateway_requests_total` |
-| Read p95 | &lt; 300 ms unloaded; document under load | *(same)* | `ledger_gateway_request_duration_seconds` |
-| Apply auth p95 | Document baseline + under load | *(same)* | `ledger_core_apply_duration_seconds` |
+| Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (314 reqs, 0 5xx; `run-gateway-otel` smoke 2026-08-12) | `ledger_gateway_requests_total` |
+| Read p95 | &lt; 300 ms unloaded; document under load | **~14 ms mean** unloaded (~0.9 req/s curl); p95 PromQL unreliable on this export — see [acceptance](.superpowers/docs/plans/acceptance/plan-11-gateway-otel-acceptance.md) | `ledger_gateway_request_duration_seconds` |
+| Apply auth p95 | Document baseline + under load | **not run** — host `run-core-otel` blocked (Datomic Artemis from host); see acceptance | `ledger_core_apply_duration_seconds` |
 | Consumer lag | &lt; 30 s in named scenario | MVP gauge only — see note | `ledger_consumer_lag` / Kafka tooling |
 | Non-idempotent double-apply | 0 | Covered by unit tests (`make test`) | Replay same `eventId` → identical outcome |
 

@@ -363,10 +363,12 @@ Substitua `SEU_CLEAR_ID` por um ID de clear válido (obtido após um ciclo `full
 make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
 make fetch-otel-agent
 
-# Dois terminais com auto-instrumentação (OTel do Gateway está postergado para um plano futuro — NestJS ainda não tem essa integração)
+# Terminal 1 — Core (Java agent; consumer Kafka in-process incluído)
 make run-core-otel
+
+# Terminal 2 — Gateway (Node OTel SDK, não Java agent)
 export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway
+make run-gateway-otel
 
 # Carga (comece leve)
 ACCOUNTS=10 EVENTS_PER_ACCOUNT=2 ./scripts/run-load-slo.sh

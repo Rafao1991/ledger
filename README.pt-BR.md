@@ -316,14 +316,14 @@ Fluxo de disputa: open → review → accept | reject. Crédito no ledger **só 
 
 ### 7. Telemetria e carga (opcional)
 
-`make run-core` / `run-gateway` normais funcionam **sem** Java agent. Use `run-core-otel` quando quiser auto-instrumentação + export OTLP para Core e o consumer in-process (agent pinado em `scripts/fetch-otel-agent.sh`, hoje **v2.9.0**). **OTel do Gateway está postergado** — o Gateway NestJS ainda não tem instrumentação Node OTel (fica para um plano futuro), então `run-gateway-otel` apenas imprime um erro; use o `run-gateway` normal junto com o Core por enquanto.
+`make run-core` / `run-gateway` normais funcionam **sem** export de telemetria. Use `run-core-otel` para Core e o consumer in-process com o Java agent (pin em `scripts/fetch-otel-agent.sh`, hoje **v2.9.0**). Use `run-gateway-otel` para o Gateway NestJS com o Node OTel SDK (não o Java agent).
 
 ```bash
 make compose-telemetry-up   # Kafka + Collector + Jaeger + Prometheus
 make fetch-otel-agent
-make run-core-otel          # Core gRPC + consumer Kafka in-process
+make run-core-otel          # Core gRPC + consumer Kafka in-process (Java agent)
 export GATEWAY_JWT_SECRET=dev-secret
-make run-gateway              # OTel do Gateway ainda não está integrado — rode normal por enquanto
+make run-gateway-otel       # Gateway com Node OTel SDK
 ./scripts/run-load-slo.sh   # ou MODE=load-slo make run-sim
 ```
 
@@ -350,9 +350,9 @@ Não é SLA de banco de produção. Os números abaixo valem só no cenário loc
 
 | SLO | Alvo | Medido | Sinal |
 | --- | ---- | ------ | ----- |
-| Disponibilidade do Gateway (não-5xx) | ≥ 99% na janela de demo | *(suba `compose-telemetry-up` + carga, depois PromQL)* | `ledger_gateway_requests_total` |
-| Read p95 | &lt; 300 ms sem carga; documentar sob carga | *(idem)* | `ledger_gateway_request_duration_seconds` |
-| Apply auth p95 | Documentar baseline + sob carga | *(idem)* | `ledger_core_apply_duration_seconds` |
+| Disponibilidade do Gateway (não-5xx) | ≥ 99% na janela de demo | **100%** (314 reqs, 0 5xx; smoke `run-gateway-otel` 2026-08-12) | `ledger_gateway_requests_total` |
+| Read p95 | &lt; 300 ms sem carga; documentar sob carga | **~14 ms média** sem carga (~0,9 req/s curl); p95 PromQL não confiável neste export — ver [acceptance](.superpowers/docs/plans/acceptance/plan-11-gateway-otel-acceptance.md) | `ledger_gateway_request_duration_seconds` |
+| Apply auth p95 | Documentar baseline + sob carga | **não rodado** — host `run-core-otel` bloqueado (Datomic Artemis no host); ver acceptance | `ledger_core_apply_duration_seconds` |
 | Consumer lag | &lt; 30 s no cenário nomeado | Gauge MVP apenas — ver nota | `ledger_consumer_lag` / tooling Kafka |
 | Double-apply não idempotente | 0 | Coberto por testes unitários (`make test`) | Replay do mesmo `eventId` → mesmo outcome |
 

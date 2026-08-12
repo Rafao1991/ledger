@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { AccountController } from './account/account.controller';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
@@ -15,6 +15,9 @@ import { RateLimitGuard } from './rate-limit/rate-limit.guard';
 import { RateLimitService } from './rate-limit/rate-limit.service';
 import { StatementsController } from './statements/statements.controller';
 import { TransactionsController } from './transactions/transactions.controller';
+import { TELEMETRY_RECORDER } from './telemetry/telemetry.tokens';
+import { OtelRecorder } from './telemetry/otel-recorder';
+import { TelemetryInterceptor } from './telemetry/telemetry.interceptor';
 
 @Module({
   imports: [JwtModule.register({}), LedgerClientModule],
@@ -34,6 +37,8 @@ import { TransactionsController } from './transactions/transactions.controller';
     { provide: APP_FILTER, useClass: HttpExceptionFilter },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RateLimitGuard },
+    { provide: TELEMETRY_RECORDER, useClass: OtelRecorder },
+    { provide: APP_INTERCEPTOR, useClass: TelemetryInterceptor },
   ],
 })
 export class AppModule {}
