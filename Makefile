@@ -32,7 +32,7 @@ run-core: gen-proto
 	clojure -M:core
 
 run-sim:
-	clojure -M:simulator
+	LEDGER_REPO_ROOT=$(PWD) clojure -M:simulator
 
 run-gateway:
 	cd apps/gateway && npm run start

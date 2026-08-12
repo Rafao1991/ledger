@@ -1,5 +1,6 @@
 (ns ledger.simulator.auth-publisher
   (:require [clojure.data.json :as json]
+            [clojure.java.shell :as shell]
             [clojure.string :as str])
   (:import (java.util UUID)
            (org.apache.kafka.clients.producer KafkaProducer ProducerRecord)
@@ -202,32 +203,10 @@
   [bootstrap]
   (KafkaProducer. (producer-props bootstrap)))
 
-(defn normalize-core-url
-  [core-url]
-  (if (str/ends-with? core-url "/")
-    (subs core-url 0 (dec (count core-url)))
-    core-url))
-
-(defn post-json!
-  [url payload]
-  (try
-    (let [conn (.openConnection (java.net.URL. url))
-          body (json/write-str payload)
-          _ (doto ^java.net.HttpURLConnection conn
-              (.setRequestMethod "POST")
-              (.setDoOutput true)
-              (.setConnectTimeout 5000)
-              (.setReadTimeout 10000)
-              (.setRequestProperty "Content-Type" "application/json"))
-          _ (with-open [out (.getOutputStream conn)]
-              (.write out (.getBytes body "UTF-8")))
-          status (.getResponseCode conn)
-          stream (if (>= status 400) (.getErrorStream conn) (.getInputStream conn))
-          raw (when stream (slurp stream :encoding "UTF-8"))
-          response (when raw (json/read-str raw :key-fn keyword))]
-      {:status status :body response})
-    (catch java.io.IOException e
-      {:status nil :body nil :error e})))
+(defn- repo-root
+  []
+  (or (System/getenv "LEDGER_REPO_ROOT")
+      (System/getProperty "user.dir")))
 
 (defn seed-body
   [{:keys [account-id card-id credit-limit]}]
@@ -240,19 +219,19 @@
             :token "sim-token"}]})
 
 (defn post-seed!
-  [core-url opts]
-  (let [url (str (normalize-core-url core-url) "/v1/seed")
-        {:keys [status body error]} (post-json! url (seed-body opts))]
-    (cond
-      error
-      (throw (ex-info "Seed connection error" {:url url :error error}))
-
-      (not= 200 status)
-      (throw (ex-info "Seed failed" {:url url :status status :body body}))
-
-      :else
-      (do (println (str "Seed ok account=" (:account-id opts) " card=" (:card-id opts)))
-          true))))
+  "Seeds Core via scripts/core-grpc.mjs (gRPC). Throws on non-zero exit."
+  [opts]
+  (let [body (json/write-str (seed-body opts))
+        grpc-url (or (System/getenv "LEDGER_CORE_GRPC_URL") "localhost:50052")
+        script (str (repo-root) "/scripts/core-grpc.mjs")
+        {:keys [exit out err]} (shell/sh "node" script "seed" "--json" body
+                                         :env (merge (into {} (System/getenv))
+                                                     {"LEDGER_CORE_GRPC_URL" grpc-url}))]
+    (when-not (zero? exit)
+      (throw (ex-info "Seed via core-grpc.mjs failed"
+                      {:exit exit :out out :err err :body body})))
+    (println (str "Seed ok account=" (:account-id opts) " card=" (:card-id opts)))
+    true))
 
 (defn publish-statement-close-once!
   [producer {:keys [event-id account-id statement-id]}]
@@ -281,10 +260,9 @@
   (* accounts events-per-account))
 
 (defn run-statement-close-publisher!
-  [& {:keys [kafka-bootstrap core-url account-id event-id statement-id skip-seed
+  [& {:keys [kafka-bootstrap account-id event-id statement-id skip-seed
              card-id credit-limit]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
-           core-url (or (System/getenv "CORE_URL") "http://localhost:50051")
            account-id (or (System/getenv "ACCOUNT_ID") "a1")
            event-id (or (System/getenv "EVENT_ID") "sc-1")
            card-id (or (System/getenv "CARD_ID") "card-1")
@@ -295,7 +273,7 @@
         opts {:account-id account-id :card-id card-id :credit-limit credit-limit}]
     (println (str "Simulator → Kafka mode=statement-close (bootstrap " kafka-bootstrap ")"))
     (when-not skip-seed
-      (post-seed! core-url opts))
+      (post-seed! opts))
     (with-open [producer (make-producer kafka-bootstrap)]
       (publish-statement-close-once! producer
                                    {:event-id event-id
@@ -343,10 +321,9 @@
                            :expire topic-expire)))))))
 
 (defn run-load-slo-publisher!
-  [& {:keys [kafka-bootstrap core-url accounts events-per-account amount currency
+  [& {:keys [kafka-bootstrap accounts events-per-account amount currency
              merchant-name credit-limit clear-delay-ms rate-per-sec]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
-           core-url (or (System/getenv "CORE_URL") "http://localhost:50051")
            accounts (some-> (System/getenv "ACCOUNTS") parse-long)
            events-per-account (some-> (System/getenv "EVENTS_PER_ACCOUNT") parse-long)
            amount (some-> (System/getenv "AMOUNT") parse-long)
@@ -364,7 +341,7 @@
     (println (str "Simulator → Kafka mode=load-slo (bootstrap " kafka-bootstrap
                   ") accounts=" accounts " eventsPerAccount=" events-per-account))
     (doseq [spec account-specs]
-      (post-seed! core-url spec))
+      (post-seed! spec))
     (with-open [producer (make-producer kafka-bootstrap)]
       (doseq [{:keys [account-id card-id]} account-specs]
         (publish-batch! producer :full
@@ -383,11 +360,10 @@
                     " elapsedMs=" elapsed-ms)))))
 
 (defn run-publisher!
-  [& {:keys [kafka-bootstrap core-url account-id card-id count amount currency
+  [& {:keys [kafka-bootstrap account-id card-id count amount currency
              merchant-name rate-per-sec skip-seed credit-limit mode clear-delay-ms
              event-id statement-id]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
-           core-url (or (System/getenv "CORE_URL") "http://localhost:50051")
            account-id (or (System/getenv "ACCOUNT_ID") "a1")
            card-id (or (System/getenv "CARD_ID") "card-1")
            count (some-> (System/getenv "COUNT") parse-long)
@@ -407,7 +383,6 @@
       (= mode :statement-close)
       (run-statement-close-publisher!
        :kafka-bootstrap kafka-bootstrap
-       :core-url core-url
        :account-id account-id
        :event-id event-id
        :statement-id statement-id
@@ -417,8 +392,7 @@
 
       (= mode :load-slo)
       (run-load-slo-publisher!
-       :kafka-bootstrap kafka-bootstrap
-       :core-url core-url)
+       :kafka-bootstrap kafka-bootstrap)
 
       :else
       (let [clear-delay-ms (or clear-delay-ms (when (= mode :full) 200))
@@ -436,6 +410,6 @@
                           :clear-delay-ms clear-delay-ms}]
         (println (str "Simulator → Kafka mode=" mode " (bootstrap " kafka-bootstrap ")"))
         (when-not skip-seed
-          (post-seed! core-url opts))
+          (post-seed! opts))
         (with-open [producer (make-producer kafka-bootstrap)]
           (publish-batch! producer mode publish-opts))))))
