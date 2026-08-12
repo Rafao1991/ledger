@@ -20,6 +20,23 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
 
+  datomic:
+    build:
+      context: ./docker/datomic
+    hostname: datomic
+    ports:
+      - "4334:4334"
+      - "4335:4335"
+      - "4336:4336"
+    volumes:
+      - datomic-data:/opt/datomic/data
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/datomic/4334'"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+
   otel-collector:
     profiles: [telemetry]
     image: otel/opentelemetry-collector-contrib:0.96.0
@@ -49,6 +66,9 @@ services:
       - "9090:9090"
     depends_on:
       - otel-collector
+
+volumes:
+  datomic-data:
 
 # Optional IdP (not required for Plan 03 — HS256 demo tokens are enough).
 # Start with: docker compose --profile oauth up -d

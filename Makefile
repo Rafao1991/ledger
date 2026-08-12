@@ -17,7 +17,7 @@ test: gen-proto
 	@(cd apps/gateway && npm test) || exit 1
 
 compose-infra:
-	docker compose up -d kafka
+	docker compose up -d kafka datomic
 
 # Until Task 5 wires apps: compose-up aliases infra so host workflows do not break mid-branch.
 # Task 5 will change compose-up to the full demo stack.
