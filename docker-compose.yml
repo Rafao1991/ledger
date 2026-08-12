@@ -31,7 +31,7 @@ services:
     volumes:
       - datomic-data:/opt/datomic/data
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/datomic/4334'"]
+      test: [ "CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/datomic/4334'" ]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -54,6 +54,7 @@ services:
       OTEL_EXPORTER_OTLP_PROTOCOL: grpc
       OTEL_TRACES_EXPORTER: otlp
       OTEL_METRICS_EXPORTER: otlp
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
       OTEL_INSTRUMENTATION_GRPC_ENABLED: "false"
       OTEL_JAVA_GLOBAL_AUTOCONFIGURE_ENABLED: "true"
       OTEL_LOGS_EXPORTER: none
@@ -66,7 +67,7 @@ services:
       otel-collector:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/50052'"]
+      test: [ "CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/50052'" ]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -87,11 +88,12 @@ services:
       OTEL_EXPORTER_OTLP_PROTOCOL: grpc
       OTEL_TRACES_EXPORTER: otlp
       OTEL_METRICS_EXPORTER: otlp
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
       OTEL_INSTRUMENTATION_GRPC_ENABLED: "false"
       OTEL_JAVA_GLOBAL_AUTOCONFIGURE_ENABLED: "true"
       OTEL_LOGS_EXPORTER: none
       JAVA_TOOL_OPTIONS: "-javaagent:/otel/opentelemetry-javaagent.jar"
-    command: ["clojure", "-M:outbox"]
+    command: [ "clojure", "-M:outbox" ]
     depends_on:
       kafka:
         condition: service_started
@@ -110,7 +112,7 @@ services:
     hostname: gateway
     ports:
       - "8080:8080"
-    command: ["node", "-r", "./dist/tracing.js", "dist/main.js"]
+    command: [ "node", "-r", "./dist/tracing.js", "dist/main.js" ]
     environment:
       GATEWAY_PORT: "8080"
       GATEWAY_JWT_SECRET: dev-secret
@@ -124,7 +126,7 @@ services:
       otel-collector:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"require('net').connect(8080,'127.0.0.1',()=>process.exit(0)).on('error',()=>process.exit(1))\""]
+      test: [ "CMD-SHELL", "node -e \"require('net').connect(8080,'127.0.0.1',()=>process.exit(0)).on('error',()=>process.exit(1))\"" ]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -132,7 +134,7 @@ services:
 
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.155.0
-    command: ["--config=/etc/otel-collector-config.yaml"]
+    command: [ "--config=/etc/otel-collector-config.yaml" ]
     volumes:
       - ./otel/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
     ports:

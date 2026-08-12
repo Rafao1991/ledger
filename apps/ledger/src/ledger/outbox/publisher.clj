@@ -1,31 +1,55 @@
 (ns ledger.outbox.publisher
-  (:require [ledger.store.protocol :as store])
-  (:import (java.util Properties)
-           (org.apache.kafka.clients.producer KafkaProducer ProducerConfig ProducerRecord)
+  (:require [ledger.store.protocol :as store]
+            [ledger.telemetry :as tel])
+  (:import (org.apache.kafka.clients.producer KafkaProducer ProducerConfig ProducerRecord)
            (org.apache.kafka.common.serialization StringSerializer)))
 
 (defn publish-pending!
   "Drain pending outbox rows oldest-first. `send-fn` receives the row map.
   Stops at first failure so ordering is preserved."
   [fact-store send-fn]
-  (loop [rows (store/list-pending-outbox fact-store)
-         published 0
-         failed 0]
-    (if-let [row (first rows)]
-      (let [ok? (try
-                  (send-fn row)
-                  true
-                  (catch Exception e
-                    (println (str "outbox publish failed id=" (:id row)
-                                  " topic=" (:topic row)
-                                  ": " (.getMessage e)))
-                    false))]
-        (if ok?
-          (do
-            (store/mark-outbox-published! fact-store (:id row))
-            (recur (rest rows) (inc published) failed))
-          {:published published :failed (inc failed)}))
-      {:published published :failed failed})))
+  (let [rows (store/list-pending-outbox fact-store)]
+    (if (empty? rows)
+      {:published 0 :failed 0}
+      (let [tel (tel/current)
+            pending (count rows)
+            span (tel/start-span! tel "ledger.outbox.publish" {:pending pending})
+            t0 (System/nanoTime)]
+        (try
+          (loop [remaining rows
+                 published 0
+                 failed 0]
+            (if-let [row (first remaining)]
+              (let [ok? (try
+                          (send-fn row)
+                          true
+                          (catch Exception e
+                            (println (str "outbox publish failed id=" (:id row)
+                                          " topic=" (:topic row)
+                                          ": " (.getMessage e)))
+                            false))]
+                (if ok?
+                  (do
+                    (store/mark-outbox-published! fact-store (:id row))
+                    (recur (rest remaining) (inc published) failed))
+                  (let [result {:published published :failed (inc failed)}]
+                    (tel/end-span! tel span (assoc result :status :error :pending pending))
+                    (tel/record-duration-ms! tel "ledger_outbox_publish_duration_seconds"
+                                             (/ (double (- (System/nanoTime) t0)) 1e6)
+                                             {:status "error"})
+                    (println (str "outbox published=" published " failed=" (inc failed)))
+                    result)))
+              (let [result {:published published :failed failed}]
+                (tel/end-span! tel span (assoc result :status :ok :pending pending))
+                (tel/record-duration-ms! tel "ledger_outbox_publish_duration_seconds"
+                                         (/ (double (- (System/nanoTime) t0)) 1e6)
+                                         {:status "ok"})
+                (when (pos? published)
+                  (println (str "outbox published=" published)))
+                result)))
+          (catch Exception e
+            (tel/end-span! tel span {:status :error :error (.getMessage e) :pending pending})
+            (throw e)))))))
 
 (defn producer-props [bootstrap]
   {ProducerConfig/BOOTSTRAP_SERVERS_CONFIG bootstrap
