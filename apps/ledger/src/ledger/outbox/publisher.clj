@@ -1,6 +1,5 @@
 (ns ledger.outbox.publisher
-  (:require [ledger.store.protocol :as store]
-            [ledger.worker.auth-consumer :as worker])
+  (:require [ledger.store.protocol :as store])
   (:import (java.util Properties)
            (org.apache.kafka.clients.producer KafkaProducer ProducerConfig ProducerRecord)
            (org.apache.kafka.common.serialization StringSerializer)))

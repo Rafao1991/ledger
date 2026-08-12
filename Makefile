@@ -1,4 +1,4 @@
-.PHONY: test gen-proto run-core run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-gateway-otel
+.PHONY: test gen-proto run-core run-outbox run-sim run-gateway compose-up compose-down compose-telemetry-up compose-telemetry-down fetch-otel-agent run-core-otel run-gateway-otel
 
 MODULES := libs/ledger-domain libs/ledger-store libs/ledger-telemetry apps/ledger tools/simulator
 
@@ -30,6 +30,9 @@ compose-telemetry-down:
 
 run-core: gen-proto
 	clojure -M:core
+
+run-outbox:
+	clojure -M:outbox
 
 run-sim:
 	LEDGER_REPO_ROOT=$(PWD) clojure -M:simulator
