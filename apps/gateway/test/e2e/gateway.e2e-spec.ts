@@ -1,14 +1,39 @@
-import { ChildProcessWithoutNullStreams, spawn } from 'child_process';
+import { ChildProcessWithoutNullStreams, execFile, spawn } from 'child_process';
 import { randomUUID } from 'crypto';
-import { createServer } from 'net';
+import { createServer, connect as netConnect } from 'net';
 import path from 'path';
+import { promisify } from 'util';
 import { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
+const CORE_GRPC_CLI = path.join(REPO_ROOT, 'scripts', 'core-grpc.mjs');
 const TEST_SECRET = 'gateway-e2e-jwt-secret';
+const execFileAsync = promisify(execFile);
+
+function assertKafkaReachable(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = netConnect(9092, 'localhost');
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve();
+    });
+    socket.once('error', () => {
+      reject(new Error('Kafka not reachable on localhost:9092 — run make compose-up'));
+    });
+  });
+}
+
+async function coreGrpc(command: string, body: unknown, grpcUrl: string): Promise<string> {
+  const { stdout } = await execFileAsync(
+    'node',
+    [CORE_GRPC_CLI, command, '--json', JSON.stringify(body)],
+    { env: { ...process.env, LEDGER_CORE_GRPC_URL: grpcUrl } },
+  );
+  return stdout;
+}
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -39,12 +64,11 @@ function waitForOutput(child: ChildProcessWithoutNullStreams, needle: string, ti
   });
 }
 
-async function startLedgerCore(httpPort: number, grpcPort: number): Promise<ChildProcessWithoutNullStreams> {
+async function startLedgerCore(grpcPort: number): Promise<ChildProcessWithoutNullStreams> {
   const child = spawn('clojure', ['-M:core'], {
     cwd: path.join(REPO_ROOT, 'apps', 'ledger'),
     env: {
       ...process.env,
-      LEDGER_CORE_PORT: String(httpPort),
       LEDGER_CORE_GRPC_PORT: String(grpcPort),
       LEDGER_DATOMIC_URI: `datomic:mem://gw-e2e-${randomUUID()}`,
     },
@@ -53,18 +77,14 @@ async function startLedgerCore(httpPort: number, grpcPort: number): Promise<Chil
   return child;
 }
 
-async function seedAndClear(httpPort: number, authId: string, clearId: string): Promise<void> {
-  const base = `http://127.0.0.1:${httpPort}`;
-  const post = (pathname: string, body: unknown) =>
-    fetch(`${base}${pathname}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-
-  await post('/v1/seed', {
+async function seedAndClear(grpcUrl: string, authId: string, clearId: string): Promise<void> {
+  await coreGrpc('seed', {
     customer_id: 'c1',
     account_id: 'a1',
     billing_day: 5,
     cards: [{ card_id: 'card-1', credit_limit: 3000, last4: '4242', token: 'tok_gw_e2e' }],
-  });
-  await post('/v1/apply-auth', {
+  }, grpcUrl);
+  await coreGrpc('apply-auth', {
     event_id: authId,
     account_id: 'a1',
     card_id: 'card-1',
@@ -72,15 +92,15 @@ async function seedAndClear(httpPort: number, authId: string, clearId: string): 
     currency: 'BRL',
     merchant_name: 'Gateway E2E Shop',
     auth_id: authId,
-  });
-  await post('/v1/apply-clear', {
+  }, grpcUrl);
+  await coreGrpc('apply-clear', {
     event_id: clearId,
     account_id: 'a1',
     card_id: 'card-1',
     auth_id: authId,
     amount: 1500,
     currency: 'BRL',
-  });
+  }, grpcUrl);
 }
 
 function bearerToken(sub: string, accountId: string, roles: string): string {
@@ -92,18 +112,22 @@ function bearerToken(sub: string, accountId: string, roles: string): string {
 describe('Gateway e2e (real apps/ledger gRPC server)', () => {
   let ledgerCore: ChildProcessWithoutNullStreams;
   let app: INestApplication;
-  let httpPort: number;
+  let grpcUrl: string;
   const authId = 'e-gw-e2e-1';
   const clearId = 'e-gw-e2e-clear-1';
 
   beforeAll(async () => {
-    httpPort = await freePort();
+    // Kafka must be reachable — consumer always-on in ledger.core.main (Plan 09).
+    // Run `make compose-up` from repo root before npm run test:e2e.
+    await assertKafkaReachable();
+
     const grpcPort = await freePort();
-    ledgerCore = await startLedgerCore(httpPort, grpcPort);
-    await seedAndClear(httpPort, authId, clearId);
+    grpcUrl = `127.0.0.1:${grpcPort}`;
+    ledgerCore = await startLedgerCore(grpcPort);
+    await seedAndClear(grpcUrl, authId, clearId);
 
     process.env.GATEWAY_JWT_SECRET = TEST_SECRET;
-    process.env.LEDGER_CORE_GRPC_URL = `127.0.0.1:${grpcPort}`;
+    process.env.LEDGER_CORE_GRPC_URL = grpcUrl;
     process.env.GATEWAY_RATE_PER_MIN = '1000';
 
     const { AppModule } = await import('../../src/app.module');
@@ -201,11 +225,7 @@ describe('Gateway e2e (real apps/ledger gRPC server)', () => {
     expect(missingKey.status).toBe(400);
     expect(missingKey.body.error).toBe('missing Idempotency-Key header');
 
-    await fetch(`http://127.0.0.1:${httpPort}/v1/close-statement`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event_id: 'e-gw-e2e-close-1', account_id: 'a1' }),
-    });
+    await coreGrpc('close-statement', { event_id: 'e-gw-e2e-close-1', account_id: 'a1' }, grpcUrl);
 
     const statements = await request(app.getHttpServer()).get('/v1/statements').set('Authorization', customer);
     expect(statements.status).toBe(200);
