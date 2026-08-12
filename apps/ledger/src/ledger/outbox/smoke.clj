@@ -12,7 +12,7 @@
 
 (def ^:const outcome-topic "ledger.auth.outcome")
 
-(defn- consume-one [bootstrap topic timeout-ms]
+(defn- consume-matching [bootstrap topic event-id timeout-ms]
   (let [props (doto (Properties.)
                 (.put ConsumerConfig/BOOTSTRAP_SERVERS_CONFIG bootstrap)
                 (.put ConsumerConfig/GROUP_ID_CONFIG (str "outbox-smoke-" (UUID/randomUUID)))
@@ -26,10 +26,16 @@
       (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
         (loop []
           (when (> (System/currentTimeMillis) deadline)
-            (throw (ex-info "timeout waiting for outcome message" {:topic topic})))
-          (let [recs (.poll consumer (Duration/ofMillis 500))]
-            (if-let [record (first (iterator-seq (.iterator recs)))]
-              (.value record)
+            (throw (ex-info "timeout waiting for outcome message"
+                            {:topic topic :event-id event-id})))
+          (let [recs (.poll consumer (Duration/ofMillis 500))
+                match (->> (iterator-seq (.iterator recs))
+                           (map #(.value ^org.apache.kafka.clients.consumer.ConsumerRecord %))
+                           (filter (fn [raw]
+                                     (= event-id (get (json/read-str raw) "eventId"))))
+                           first)]
+            (if match
+              match
               (recur)))))
       (finally
         (.close consumer)))))
@@ -51,12 +57,10 @@
         pub-result (try
                      (publisher/publish-pending! store send)
                      (finally (.close producer)))
-        raw (consume-one bootstrap outcome-topic 15000)
+        raw (consume-matching bootstrap outcome-topic event-id 15000)
         body (json/read-str raw)]
     (when-not (= 1 (:published pub-result))
       (throw (ex-info "expected one published outbox row" pub-result)))
-    (when-not (= event-id (get body "eventId"))
-      (throw (ex-info "eventId mismatch" {:expected event-id :body body})))
     (when-not (= "authorized" (get body "outcome"))
       (throw (ex-info "outcome mismatch" {:body body})))
     (println (str "smoke-outbox ok eventId=" event-id " topic=" outcome-topic))

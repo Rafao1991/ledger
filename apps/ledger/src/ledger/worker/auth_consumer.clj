@@ -3,7 +3,8 @@
             [clojure.string :as str]
             [ledger.core.service :as svc]
             [ledger.telemetry :as tel])
-  (:import (java.util Properties)
+  (:import (java.time Duration)
+           (java.util Properties)
            (java.util.concurrent TimeUnit)
            (org.apache.kafka.clients.admin AdminClientConfig KafkaAdminClient)
            (org.apache.kafka.clients.consumer ConsumerConfig ConsumerRecords KafkaConsumer OffsetAndMetadata)
@@ -215,7 +216,7 @@
                   " → ledger.core.service in-process"
                   " (bootstrap " kafka-bootstrap ")"))
     (loop []
-      (let [records (.poll consumer poll-ms)]
+      (let [records (.poll consumer (Duration/ofMillis poll-ms))]
         (process-batch! #(process-record! service %)
                         #(commit-record! consumer %)
                         (records-seq records))
