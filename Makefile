@@ -19,15 +19,14 @@ test: gen-proto
 compose-infra:
 	docker compose up -d kafka datomic
 
-# Until Task 5 wires apps: compose-up aliases infra so host workflows do not break mid-branch.
-# Task 5 will change compose-up to the full demo stack.
-compose-up: compose-infra
+compose-up:
+	docker compose up -d --build kafka datomic core outbox gateway
 
 compose-down:
 	docker compose down -v
 
 compose-telemetry-up:
-	docker compose --profile telemetry up -d
+	docker compose --profile telemetry up -d --build
 
 compose-telemetry-down:
 	docker compose --profile telemetry down -v

@@ -76,28 +76,48 @@ available[c]   = creditLimit[c] − held[c] − openBalance[c]
 - Required for `apps/ledger`: `protoc` + `protoc-gen-grpc-java` (`brew install protobuf protoc-gen-grpc-java`) — `make gen-proto` (or `make test`/`make run-core`, which depend on it) generates and compiles the gRPC stubs from `proto/ledger/v1/core.proto`.
 - `apps/gateway` (NestJS): Node.js ≥ 20, then `cd apps/gateway && npm install`. `npm run gen-proto` (or `npm run build`/`npm test`, which depend on it) generates TypeScript gRPC stubs from `proto/ledger/v1/core.proto` via `ts-proto` — requires `protoc` on `PATH` (see the `apps/ledger` prerequisite above).
 
-## Quick start (full card lifecycle)
+## Quick start
 
-Three terminals (or background jobs). Goal: auth → clear → settle for 10 events.
+Two ways to run the demo — pick one path.
+
+### Demo stack (Docker Compose)
+
+**Breaking change:** `make compose-up` now starts **Kafka + Datomic + Core + Outbox + Gateway** (not Kafka alone). Core, Outbox, and Gateway share the durable store `datomic:dev://datomic:4334/ledger?password=datomic`.
 
 ```bash
-# 1) Kafka (required before Core)
+# Full demo stack (builds images on first run)
 make compose-up
 
-# 2) Core (gRPC :50052 + in-proc Kafka consumer)
-make run-core
-
-# 3) Simulator (seeds via gRPC, publishes lifecycle to Kafka)
+# Optional — drive card lifecycle from the host
 make run-sim
+
+# Gateway reads (JWT secret matches compose env)
+export GATEWAY_JWT_SECRET=dev-secret
+TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
+curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
 ```
 
-**Expect:** Core logs ~10 `ApplyAuth ok … outcome=authorized` (later ones may `declined` once held exceeds limit), then clear/settle for authorized ones.
+**Expect:** after `make run-sim`, Core container logs show `ApplyAuth ok … outcome=authorized` (later ones may `declined` once held exceeds limit), then clear/settle for authorized ones. Outbox publishes outcome topics to Kafka.
 
-Stop infra when done:
+Stop when done:
 
 ```bash
 make compose-down   # tears down compose project (including volumes)
 ```
+
+### Dev host (Core / Outbox / Gateway on the JVM)
+
+For hot-reload workflows, start **infra only** and run apps on the host:
+
+```bash
+make compose-infra   # Kafka + Datomic only
+make run-core        # terminal 1 — defaults to datomic:mem://ledger-core
+make run-outbox      # terminal 2 — optional; set LEDGER_DATOMIC_URI to match Core
+make run-gateway     # terminal 3
+make run-sim         # terminal 4 — publishes to localhost:9092, seeds localhost:50052
+```
+
+Host `make run-core` still defaults to `datomic:mem://ledger-core` (process-local). For a shared durable store across host JVMs, point Core and Outbox at the Compose transactor from the host, e.g. `export LEDGER_DATOMIC_URI=datomic:dev://localhost:4334/ledger?password=datomic`.
 
 ## Run the tests
 
@@ -122,10 +142,10 @@ Core owns the fact store and all mutating commands. It serves **gRPC** (`LedgerC
 | `LEDGER_CORE_GRPC_URL` | `localhost:50052` | Client target (Gateway, Simulator seed, `scripts/core-grpc.mjs`) |
 | `KAFKA_BOOTSTRAP` | `localhost:9092` | Kafka broker (**required** — `make run-core` expects a reachable broker) |
 
-Bring Kafka up with `make compose-up` **before** `make run-core`.
+For host Core, bring infra up with `make compose-infra` **before** `make run-core` (or use `make compose-up` if the full stack is already running).
 
 ```bash
-make compose-up
+make compose-infra
 make run-core
 ./scripts/smoke-core.sh
 ```
@@ -161,7 +181,7 @@ After each successful mutating apply (except seed), Core enqueues an outbox row 
 | `ledger.dispute.outcome` | dispute actions (`action` field in payload) |
 
 ```bash
-make compose-up
+make compose-infra
 export LEDGER_DATOMIC_URI=datomic:mem://ledger-shared   # same URI as Core for multi-JVM drain
 make run-core          # terminal 1
 make run-outbox        # terminal 2
@@ -178,7 +198,7 @@ make run-outbox        # terminal 2
 Single-JVM smoke (memory store + real Kafka; Core not required):
 
 ```bash
-make compose-up
+make compose-infra
 ./scripts/smoke-outbox.sh
 ```
 
@@ -252,7 +272,7 @@ curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bear
 **Close** (async):
 
 ```bash
-make compose-up && make run-core
+make compose-infra && make run-core
 # activity first (smoke-core or MODE=full sim), then:
 MODE=statement-close ./scripts/publish-statement-close.sh
 ```
@@ -369,7 +389,7 @@ Six-step summary — for the full walkthrough (HTTP vs gRPC, load tuning, termin
 
 1. `make test` — domain + services without infra  
 2. Core only: `make run-core` + `./scripts/smoke-core.sh`  
-3. Full lifecycle: compose + core + `make run-sim`  
+3. Full lifecycle: `make compose-up` (or `compose-infra` + `run-core`) + `make run-sim`  
 4. Gateway reads: mint JWT + curl `/v1/me`, `/v1/cards`  
 5. Statements / payments / disputes: statement-close script + Gateway curls  
 6. Telemetry + load: `compose-telemetry-up` + `run-core-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  

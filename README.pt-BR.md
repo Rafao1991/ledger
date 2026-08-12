@@ -76,28 +76,48 @@ available[c]   = creditLimit[c] − held[c] − openBalance[c]
 - Necessário para `apps/ledger`: `protoc` + `protoc-gen-grpc-java` (`brew install protobuf protoc-gen-grpc-java`) — `make gen-proto` (ou `make test`/`make run-core`, que dependem dele) gera e compila os stubs gRPC a partir de `proto/ledger/v1/core.proto`.
 - `apps/gateway` (NestJS): Node.js ≥ 20, depois `cd apps/gateway && npm install`. `npm run gen-proto` (ou `npm run build`/`npm test`, que dependem dele) gera os stubs TypeScript gRPC a partir de `proto/ledger/v1/core.proto` via `ts-proto` — requer `protoc` no `PATH` (veja o pré-requisito de `apps/ledger` acima).
 
-## Início rápido (ciclo completo do cartão)
+## Início rápido
 
-Três terminais (ou jobs em background). Objetivo: auth → clear → settle em 10 eventos.
+Duas formas de rodar a demo — escolha um caminho.
+
+### Stack demo (Docker Compose)
+
+**Mudança importante:** `make compose-up` agora sobe **Kafka + Datomic + Core + Outbox + Gateway** (não só Kafka). Core, Outbox e Gateway compartilham o store durável `datomic:dev://datomic:4334/ledger?password=datomic`.
 
 ```bash
-# 1) Kafka (obrigatório antes do Core)
+# Stack demo completa (builda imagens na primeira vez)
 make compose-up
 
-# 2) Core (gRPC :50052 + consumer Kafka in-process)
-make run-core
-
-# 3) Simulator (seed via gRPC, publica ciclo de vida no Kafka)
+# Opcional — ciclo de vida do cartão a partir do host
 make run-sim
+
+# Leituras no Gateway (segredo JWT igual ao env do compose)
+export GATEWAY_JWT_SECRET=dev-secret
+TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
+curl -s http://localhost:8080/v1/me -H "Authorization: Bearer $TOKEN"
 ```
 
-**Esperado:** logs do Core com ~10 `ApplyAuth ok … outcome=authorized` (depois pode aparecer `declined` se o held passar do limite), depois clear/settle nos autorizados.
+**Esperado:** após `make run-sim`, logs do Core mostram `ApplyAuth ok … outcome=authorized` (depois pode aparecer `declined` se o held passar do limite), depois clear/settle nos autorizados. O Outbox publica tópicos de outcome no Kafka.
 
-Encerrar infra:
+Encerrar:
 
 ```bash
 make compose-down   # derruba o projeto compose (incluindo volumes)
 ```
+
+### Dev no host (Core / Outbox / Gateway na JVM)
+
+Para hot-reload, suba **só a infra** e rode os apps no host:
+
+```bash
+make compose-infra   # só Kafka + Datomic
+make run-core        # terminal 1 — padrão datomic:mem://ledger-core
+make run-outbox      # terminal 2 — opcional; defina LEDGER_DATOMIC_URI igual ao Core
+make run-gateway     # terminal 3
+make run-sim         # terminal 4 — publica em localhost:9092, seed em localhost:50052
+```
+
+O `make run-core` no host ainda usa por padrão `datomic:mem://ledger-core` (local ao processo). Para store durável compartilhado entre JVMs no host, aponte Core e Outbox ao transactor do Compose, ex.: `export LEDGER_DATOMIC_URI=datomic:dev://localhost:4334/ledger?password=datomic`.
 
 ## Testes
 
@@ -122,10 +142,10 @@ O Core é dono do fact store e de todos os comandos que mutam estado. Expõe **g
 | `LEDGER_CORE_GRPC_URL` | `localhost:50052` | Destino cliente (Gateway, seed do Simulator, `scripts/core-grpc.mjs`) |
 | `KAFKA_BOOTSTRAP` | `localhost:9092` | Broker Kafka (**obrigatório** — `make run-core` espera broker acessível) |
 
-Suba o Kafka com `make compose-up` **antes** de `make run-core`.
+Para o Core no host, suba a infra com `make compose-infra` **antes** de `make run-core` (ou use `make compose-up` se a stack completa já estiver rodando).
 
 ```bash
-make compose-up
+make compose-infra
 make run-core
 ./scripts/smoke-core.sh
 ```
@@ -161,7 +181,7 @@ Após cada apply mutante bem-sucedido (exceto seed), o Core enfileira uma linha 
 | `ledger.dispute.outcome` | ações de disputa (campo `action` no payload) |
 
 ```bash
-make compose-up
+make compose-infra
 export LEDGER_DATOMIC_URI=datomic:mem://ledger-shared   # mesma URI do Core para drain multi-JVM
 make run-core          # terminal 1
 make run-outbox        # terminal 2
@@ -178,7 +198,7 @@ make run-outbox        # terminal 2
 Smoke single-JVM (memory store + Kafka real; Core não necessário):
 
 ```bash
-make compose-up
+make compose-infra
 ./scripts/smoke-outbox.sh
 ```
 
@@ -252,7 +272,7 @@ curl -s "http://localhost:8080/v1/account?account_id=a1" -H "Authorization: Bear
 **Fechar fatura** (assíncrono):
 
 ```bash
-make compose-up && make run-core
+make compose-infra && make run-core
 # atividade antes (smoke-core ou MODE=full no sim), depois:
 MODE=statement-close ./scripts/publish-statement-close.sh
 ```
@@ -369,7 +389,7 @@ Resumo em 6 passos — para o roteiro completo (HTTP vs gRPC, ajuste de carga, c
 
 1. `make test` — domínio + serviços sem infra  
 2. Só Core: `make run-core` + `./scripts/smoke-core.sh`  
-3. Ciclo completo: compose + core + `make run-sim`  
+3. Ciclo completo: `make compose-up` (ou `compose-infra` + `run-core`) + `make run-sim`  
 4. Leituras no Gateway: mint JWT + curl `/v1/me`, `/v1/cards`  
 5. Faturas / pagamentos / disputas: script de statement-close + curls no Gateway  
 6. Telemetria + carga: `compose-telemetry-up` + `run-core-otel` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  

@@ -22,7 +22,7 @@ Cada passo prova **uma coisa só**. Só avance quando o passo anterior “passar
 | Simulator → **Kafka** | mensagens Kafka (JSON) | auth / clear / settle / expire / statement-close |
 | **Kafka** → **Core** (ciclo assíncrono) | **chamada fn in-process** | Thread consumer na mesma JVM chama `ledger.core.service` |
 
-Ao subir o Core você verá *"Ledger Core gRPC on 0.0.0.0:50052"* e *"Kafka consumer started in-process (requires broker at KAFKA_BOOTSTRAP)"*. Suba o Kafka com `make compose-up` antes de `make run-core`.
+Ao subir o Core você verá *"Ledger Core gRPC on 0.0.0.0:50052"* e *"Kafka consumer started in-process (requires broker at KAFKA_BOOTSTRAP)"*. Para o Core no host, suba a infra com `make compose-infra` antes de `make run-core` (ou use `make compose-up` se a stack demo completa já estiver rodando).
 
 
 ### Onde entra gRPC?
@@ -55,7 +55,7 @@ Applies mutantes bem-sucedidos (exceto seed) enfileiram uma linha de outbox na m
 
 **Atenção:** `datomic:mem://` é local ao processo — Core e outbox precisam da mesma URI **durável** quando rodados em processos separados.
 
-**Smoke:** `./scripts/smoke-outbox.sh` após `make compose-up` — single JVM (memory store + Kafka real); Core não necessário.
+**Smoke:** `./scripts/smoke-outbox.sh` após `make compose-infra` — single JVM (memory store + Kafka real); Core não necessário.
 
 ---
 
@@ -130,11 +130,22 @@ ACCOUNTS=50 EVENTS_PER_ACCOUNT=3 CLEAR_DELAY_MS=100 ./scripts/run-load-slo.sh
 
 O `credit-limit` no `load-slo` sobe automaticamente quando necessário: `max(3000, events_per_account × amount)` — evita `declined` por limite no meio da carga.
 
-**Pré-requisito:** Kafka + Core rodando (`make compose-up` depois `make run-core`). Para medir SLOs, use também `compose-telemetry-up` e `run-core-otel`. Sem Core, mensagens acumulam no Kafka e eventos não são aplicados.
+**Pré-requisito:** Kafka + Core rodando (`make compose-up` para a stack demo completa, ou `make compose-infra` depois `make run-core` no host). Para medir SLOs, use também `compose-telemetry-up` e `run-core-otel`. Sem Core, mensagens acumulam no Kafka e eventos não são aplicados.
 
 ---
 
 ## Roteiro passo a passo
+
+### Compose vs host — qual caminho?
+
+| Caminho | Comando | O que sobe | Quando usar |
+| ------- | ------- | ---------- | ----------- |
+| **Stack demo** | `make compose-up` | Kafka + Datomic + Core + Outbox + Gateway (store compartilhado `datomic:dev://datomic:4334/ledger?password=datomic`) | Demo ponta a ponta mais rápida; `make run-sim` opcional no host |
+| **Só infra** | `make compose-infra` | Kafka + Datomic | `make run-core` / `run-outbox` / `run-gateway` no host com hot reload |
+
+**Mudança importante:** `make compose-up` não sobe mais só Kafka — use `make compose-infra` para o fluxo antigo só-Kafka.
+
+---
 
 ### Passo 0 — Máquina ok
 
@@ -175,7 +186,7 @@ make test
 **Terminal 1:**
 
 ```bash
-make compose-up    # Kafka obrigatório antes do Core
+make compose-infra    # Kafka obrigatório antes do Core no host
 make run-core
 ```
 
@@ -211,15 +222,18 @@ node scripts/core-grpc.mjs apply-auth --json \
 
 Agora a “rede” manda eventos; o consumer in-process do Core aplica via `ledger.core.service`.
 
-**Ordem (importante):**
+**Opção A — stack demo completa (Compose):**
 
-1. Infra Kafka  
-2. Core (gRPC + consumer in-process)  
-3. Simulator  
+```bash
+make compose-up
+make run-sim
+```
+
+**Opção B — Core no host (só infra):**
 
 ```bash
 # Terminal 1
-make compose-up
+make compose-infra
 
 # Terminal 2
 make run-core
@@ -250,17 +264,20 @@ make compose-down
 
 ### Passo 4 — Gateway (o que o “cliente” vê)
 
-O Core (e dados seedados) precisam existir. Kafka é opcional se você só for **ler** o que já foi seedado no Passo 2 ou 3 (mas `make run-core` ainda precisa do Kafka up).
+O Core (e dados seedados) precisam existir. Com `make compose-up`, o Gateway já está em `:8080`. No dev no host, suba o Gateway manualmente.
 
 ```bash
-# Terminal 1 — Core (se não estiver rodando)
+# Com compose-up — pule run-core/run-gateway; faça seed via sim ou smoke-core antes
+
+# Caminho host — Core (se não estiver rodando)
+make compose-infra
 make run-core
 
-# Terminal 2 — Gateway
+# Caminho host — Gateway
 export GATEWAY_JWT_SECRET=dev-secret
 make run-gateway
 
-# Terminal 3 — token e leituras
+# Token e leituras (funciona nos dois caminhos)
 export GATEWAY_JWT_SECRET=dev-secret
 TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
 
