@@ -1,5 +1,6 @@
 (ns ledger.simulator.auth-publisher-test
   (:require [clojure.data.json :as json]
+            [clojure.java.shell :as shell]
             [clojure.test :refer [deftest is testing]]
             [ledger.simulator.auth-publisher :as pub]))
 
@@ -133,3 +134,18 @@
                    :last4 "4242"
                    :token "sim-token"}]}
          (pub/seed-body {:account-id "a1" :card-id "card-1" :credit-limit 3000}))))
+
+(deftest kafka-record-key-is-account-id
+  (is (= "slo-a1" (pub/kafka-record-key {:account-id "slo-a1" :event-id "e1"}))))
+
+(deftest post-seed-does-not-spawn-node
+  (let [calls (atom [])]
+    (with-redefs [ledger.simulator.core-client/seed!
+                  (fn [body opts]
+                    (swap! calls conj {:body body :opts opts})
+                    true)
+                  shell/sh
+                  (fn [& _] (throw (ex-info "must not spawn node" {})))]
+      (is (true? (pub/post-seed! {:account-id "a1" :card-id "card-1" :credit-limit 3000})))
+      (is (= 1 (count @calls)))
+      (is (= "a1" (:account_id (:body (first @calls))))))))

@@ -2,7 +2,8 @@
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
             [ledger.core.service :as svc]
-            [ledger.telemetry :as tel])
+            [ledger.telemetry :as tel]
+            [ledger.worker.lag :as lag])
   (:import (java.time Duration)
            (java.util Properties)
            (java.util.concurrent TimeUnit)
@@ -90,6 +91,7 @@
 
 (def ^:const auth-ok-outcomes #{:authorized :declined})
 (def ^:const lifecycle-ok-outcomes #{:cleared :settled :expired :closed :rejected})
+(def ^:const retryable-reasons #{:auth-not-found :clear-not-found})
 
 (defn apply-auth-outcome?
   [result]
@@ -99,11 +101,17 @@
   [result]
   (contains? lifecycle-ok-outcomes (:outcome result)))
 
+(defn retryable-rejection?
+  [result]
+  (and (= :rejected (:outcome result))
+       (contains? retryable-reasons (:reason result))))
+
 (defn success-outcome?
   [topic result]
-  (if (= topic topic-auth)
-    (apply-auth-outcome? result)
-    (lifecycle-outcome? result)))
+  (cond
+    (retryable-rejection? result) false
+    (= topic topic-auth) (apply-auth-outcome? result)
+    :else (lifecycle-outcome? result)))
 
 (def topic->apply
   {topic-auth #'svc/apply-auth!
@@ -135,6 +143,12 @@
                       (do (println (str label " ok event=" (:event-id domain)
                                         " outcome=" (name (:outcome result))))
                           true)
+                      (retryable-rejection? result)
+                      (do (tel/inc-counter! telemetry "ledger_worker_retries_total"
+                                            {:reason (name (:reason result))})
+                          (println (str label " retryable rejection event=" (:event-id domain)
+                                        " reason=" (name (:reason result))))
+                          false)
                       :else
                       (do (println (str label " unexpected outcome event=" (:event-id domain)
                                         " result=" result))
@@ -146,13 +160,32 @@
         (tel/end-span! telemetry span
                        (merge attrs {:status (if ok? :ok :error)
                                      :outcome (if ok? "success" "failure")}))
-        (when ok?
-          (tel/set-gauge! telemetry "ledger_consumer_lag" 0.0 {:topic topic}))
         ok?)
       (finally
         (tel/record-duration-ms! telemetry "ledger_worker_process_duration_seconds"
                                  (/ (double (- (System/nanoTime) t0)) 1e6)
-                                 attrs)))))
+                                 {:topic topic})))))
+
+(defn record-consumer-lag!
+  "Scrapes this consumer's assigned partitions. Labels: topic, partition (string).
+   Kafka 4 Consumer.committed takes Set<TopicPartition>, not a single TP.
+   Failures stay on stderr — lag scrape must not kill the ingest thread."
+  [telemetry consumer]
+  (try
+    (let [tps (.assignment consumer)]
+      (when (seq tps)
+        (let [end (.endOffsets consumer tps)
+              committed-java (.committed consumer (set tps))
+              committed (lag/java-committed->offset-map committed-java tps)
+              end-map (into {} (map (fn [tp] [tp (long (.get end tp))]) tps))
+              lags (lag/lags-for-assignment end-map committed)]
+          (doseq [[tp n] lags]
+            (tel/set-gauge! telemetry "ledger_consumer_lag" (double n)
+                            {:topic (.topic tp)
+                             :partition (str (.partition tp))})))))
+    (catch Exception e
+      (binding [*out* *err*]
+        (println (str "ledger.worker.lag: " (.getMessage e)))))))
 
 (defn process-batch!
   "Process records in order; commit each success; stop at first failure."
@@ -162,6 +195,18 @@
       (when (process-fn r)
         (commit-fn r)
         (recur (rest rs))))))
+
+(defn records-by-topic-partition
+  [records]
+  (->> records
+       (group-by (fn [r] (TopicPartition. (.topic r) (.partition r))))
+       (into {} (map (fn [[tp rs]] [tp (vec (sort-by #(.offset %) rs))])))))
+
+(defn process-assigned-batch!
+  "Fail-stop per TopicPartition; other partitions in the same poll still run."
+  [process-fn commit-fn records]
+  (doseq [[_ rs] (records-by-topic-partition records)]
+    (process-batch! process-fn commit-fn rs)))
 
 (defn commit-record!
   [^KafkaConsumer consumer record]
@@ -204,20 +249,54 @@
   [^ConsumerRecords records]
   (iterator-seq (.iterator records)))
 
-(defn run-consumer!
-  [& {:keys [kafka-bootstrap service poll-ms]
+(defn worker-thread-count
+  ([s]
+   (let [n (try (some-> s not-empty Integer/parseInt) (catch Exception _ nil))]
+     (if (and n (pos? n)) n 4)))
+  ([]
+   (worker-thread-count (System/getenv "LEDGER_WORKER_THREADS"))))
+
+(defn assigned-topic-partitions
+  [thread-index topic-names]
+  (mapv #(TopicPartition. % (int thread-index)) topic-names))
+
+(defn run-partition-consumer!
+  [& {:keys [kafka-bootstrap service poll-ms thread-index]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
-           poll-ms 1000}}]
+           poll-ms 1000
+           thread-index 0}}]
   (when-not service
-    (throw (ex-info "run-consumer! requires :service" {})))
-  (let [consumer (KafkaConsumer. (consumer-props kafka-bootstrap))]
-    (.subscribe consumer topics)
-    (println (str "Worker consuming " (str/join ", " topics)
-                  " → ledger.core.service in-process"
+    (throw (ex-info "run-partition-consumer! requires :service" {})))
+  (let [consumer (KafkaConsumer. (consumer-props kafka-bootstrap))
+        tps (assigned-topic-partitions thread-index topics)]
+    (.assign consumer tps)
+    (println (str "Worker thread=" thread-index " assigned "
+                  (str/join ", " (map #(str (.topic %) "-" (.partition %)) tps))
                   " (bootstrap " kafka-bootstrap ")"))
     (loop []
       (let [records (.poll consumer (Duration/ofMillis poll-ms))]
-        (process-batch! #(process-record! service %)
-                        #(commit-record! consumer %)
-                        (records-seq records))
+        (process-assigned-batch! #(process-record! service %)
+                                 #(commit-record! consumer %)
+                                 (records-seq records))
+        (record-consumer-lag! (tel/current) consumer)
         (recur)))))
+
+(defn start-consumers!
+  [& {:keys [kafka-bootstrap service threads]
+      :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
+           threads (worker-thread-count)}}]
+  (when-not service
+    (throw (ex-info "start-consumers! requires :service" {})))
+  (mapv (fn [i]
+          (doto (Thread. #(run-partition-consumer! :service service
+                                                    :kafka-bootstrap kafka-bootstrap
+                                                    :thread-index i))
+            (.setName (str "ledger-kafka-consumer-" i))
+            (.setDaemon true)
+            (.start)))
+        (range threads)))
+
+(defn run-consumer!
+  "Back-compat single worker on partition 0 (tests / smoke)."
+  [& opts]
+  (apply run-partition-consumer! opts))

@@ -12,4 +12,5 @@
   :mint-jwt {:extra-deps {ledger/gateway-app {:local/root "apps/gateway"}}
              :main-opts ["-m" "ledger.gateway.mint-jwt"]}
   :simulator {:extra-deps {ledger/simulator-tool {:local/root "tools/simulator"}}
+              :extra-paths ["apps/ledger/target/classes"]
               :main-opts ["-m" "ledger.simulator.main"]}}}

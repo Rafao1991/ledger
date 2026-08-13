@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# For SLI scrape + Gateway probes + run artifact, use ./scripts/measure-slo.sh
+#
 # Named laptop load: seed N accounts, publish auth→clear→settle bursts per account.
 #
 # Env (optional):

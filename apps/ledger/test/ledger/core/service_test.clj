@@ -36,12 +36,51 @@
                             :cards [{:card-id "card-1" :credit-limit 3000 :last4 "9999" :token "t"}]})
             _ (svc/apply-auth! s {:event-id "e-tel" :account-id "a1" :card-id "card-1"
                                   :amount 100 :currency "BRL" :merchant {:name "Shop"}})
-            spans (atom-store/spans tel-store)]
+            spans (atom-store/spans tel-store)
+            apply-span (first (filter #(= "ledger.apply_auth" (:name %)) spans))]
         (is (seq spans))
-        (is (= "ledger.apply_auth" (:name (first spans))))
-        (is (= "a1" (get-in (first spans) [:start-attrs :account_id])))
-        (is (= "authorized" (get-in (first spans) [:end-attrs :outcome])))
+        (is (= "ledger.apply_auth" (:name apply-span)))
+        (is (= "a1" (get-in apply-span [:start-attrs :account_id])))
+        (is (= "authorized" (get-in apply-span [:end-attrs :outcome])))
         (is (pos? (count (atom-store/durations tel-store)))))
+      (finally
+        (tel/reset-current!)))))
+
+(deftest apply-auth-duration-omits-account-id
+  (let [tel-store (atom-store/create)]
+    (try
+      (tel/set-current! tel-store)
+      (let [store (mem/create-store)
+            s (svc/create-service store)
+            _ (svc/seed! s {:customer-id "c1" :account-id "a1" :billing-day 5
+                            :cards [{:card-id "card-1" :credit-limit 3000 :last4 "9999" :token "t"}]})
+            _ (svc/apply-auth! s {:event-id "e-tel" :account-id "a1" :card-id "card-1"
+                                  :amount 100 :currency "BRL" :merchant {:name "Shop"}})
+            dur (->> (atom-store/durations tel-store)
+                     (filter #(= "ledger_core_apply_duration_seconds" (:name %)))
+                     first)]
+        (is (= "a1" (get-in (first (atom-store/spans tel-store)) [:start-attrs :account_id])))
+        (is (= "ledger.apply_auth" (get-in dur [:attrs :command])))
+        (is (not (contains? (:attrs dur) :account_id))))
+      (finally
+        (tel/reset-current!)))))
+
+(deftest seed-emits-duration-without-account-id
+  (let [tel-store (atom-store/create)]
+    (try
+      (tel/set-current! tel-store)
+      (let [s (svc/create-service (mem/create-store))]
+        (is (= :ok (svc/seed! s {:customer-id "c1" :account-id "a1" :billing-day 5
+                                 :cards [{:card-id "card-1" :credit-limit 3000 :last4 "9999" :token "t"}]})))
+        (let [span (first (atom-store/spans tel-store))
+              dur (->> (atom-store/durations tel-store)
+                       (filter #(= "ledger_core_seed_duration_seconds" (:name %)))
+                       first)]
+          (is (= "ledger.seed" (:name span)))
+          (is (= "a1" (get-in span [:start-attrs :account_id])))
+          (is (some? dur))
+          (is (not (contains? (:attrs dur) :account_id)))
+          (is (not (contains? (:attrs dur) :customer_id)))))
       (finally
         (tel/reset-current!)))))
 

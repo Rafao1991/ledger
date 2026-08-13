@@ -1,7 +1,8 @@
 (ns ledger.simulator.auth-publisher
   (:require [clojure.data.json :as json]
-            [clojure.java.shell :as shell]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [ledger.simulator.core-client :as core-client]
+            [ledger.simulator.stats :as stats])
   (:import (java.util UUID)
            (org.apache.kafka.clients.producer KafkaProducer ProducerRecord)
            (org.apache.kafka.common.serialization StringSerializer)))
@@ -33,9 +34,11 @@
     "merchant" {"name" (get-in msg [:merchant :name])}
     "authId" (:auth-id msg)}))
 
+(defn kafka-record-key [msg] (:account-id msg))
+
 (defn publish-auth!
   [producer topic msg]
-  (.send producer (ProducerRecord. topic (:event-id msg) (auth-msg->json msg))))
+  (.send producer (ProducerRecord. topic (kafka-record-key msg) (auth-msg->json msg))))
 
 (defn clear-msg->json
   [msg]
@@ -76,19 +79,19 @@
 
 (defn publish-clear!
   [producer msg]
-  (.send producer (ProducerRecord. topic-clear (:event-id msg) (clear-msg->json msg))))
+  (.send producer (ProducerRecord. topic-clear (kafka-record-key msg) (clear-msg->json msg))))
 
 (defn publish-settle!
   [producer msg]
-  (.send producer (ProducerRecord. topic-settle (:event-id msg) (settle-msg->json msg))))
+  (.send producer (ProducerRecord. topic-settle (kafka-record-key msg) (settle-msg->json msg))))
 
 (defn publish-expire!
   [producer msg]
-  (.send producer (ProducerRecord. topic-expire (:event-id msg) (expire-msg->json msg))))
+  (.send producer (ProducerRecord. topic-expire (kafka-record-key msg) (expire-msg->json msg))))
 
 (defn publish-statement-close!
   [producer msg]
-  (.send producer (ProducerRecord. topic-statement-close (:event-id msg) (statement-close-msg->json msg))))
+  (.send producer (ProducerRecord. topic-statement-close (kafka-record-key msg) (statement-close-msg->json msg))))
 
 (defn make-auth-msg
   [{:keys [event-id account-id card-id amount currency merchant-name auth-id]}]
@@ -203,11 +206,6 @@
   [bootstrap]
   (KafkaProducer. (producer-props bootstrap)))
 
-(defn- repo-root
-  []
-  (or (System/getenv "LEDGER_REPO_ROOT")
-      (System/getProperty "user.dir")))
-
 (defn seed-body
   [{:keys [account-id card-id credit-limit]}]
   {:customer_id (str "sim-" account-id)
@@ -219,19 +217,12 @@
             :token "sim-token"}]})
 
 (defn post-seed!
-  "Seeds Core via scripts/core-grpc.mjs (gRPC). Throws on non-zero exit."
+  "Seeds Core via in-process gRPC. Throws on RPC failure."
   [opts]
-  (let [body (json/write-str (seed-body opts))
-        grpc-url (or (System/getenv "LEDGER_CORE_GRPC_URL") "localhost:50052")
-        script (str (repo-root) "/scripts/core-grpc.mjs")
-        {:keys [exit out err]} (shell/sh "node" script "seed" "--json" body
-                                         :env (merge (into {} (System/getenv))
-                                                     {"LEDGER_CORE_GRPC_URL" grpc-url}))]
-    (when-not (zero? exit)
-      (throw (ex-info "Seed via core-grpc.mjs failed"
-                      {:exit exit :out out :err err :body body})))
-    (println (str "Seed ok account=" (:account-id opts) " card=" (:card-id opts)))
-    true))
+  (core-client/seed! (seed-body opts)
+                     {:grpc-url (or (System/getenv "LEDGER_CORE_GRPC_URL") "localhost:50052")})
+  (println (str "Seed ok account=" (:account-id opts) " card=" (:card-id opts)))
+  true)
 
 (defn publish-statement-close-once!
   [producer {:keys [event-id account-id statement-id]}]
@@ -336,28 +327,51 @@
         amount (or amount 100)
         credit-limit (or credit-limit (max 3000 (* events-per-account amount)))
         account-specs (load-slo-account-specs accounts {:credit-limit credit-limit})
-        total-events (load-slo-total-events accounts events-per-account)
-        start-ms (System/currentTimeMillis)]
+        total-events (load-slo-total-events accounts events-per-account)]
     (println (str "Simulator → Kafka mode=load-slo (bootstrap " kafka-bootstrap
                   ") accounts=" accounts " eventsPerAccount=" events-per-account))
-    (doseq [spec account-specs]
-      (post-seed! spec))
-    (with-open [producer (make-producer kafka-bootstrap)]
-      (doseq [{:keys [account-id card-id]} account-specs]
-        (publish-batch! producer :full
-                        {:count events-per-account
-                         :account-id account-id
-                         :card-id card-id
-                         :amount amount
-                         :currency currency
-                         :merchant-name merchant-name
-                         :rate-per-sec rate-per-sec
-                         :clear-delay-ms clear-delay-ms
-                         :event-id-prefix (str "slo-" account-id)})))
-    (let [elapsed-ms (- (System/currentTimeMillis) start-ms)]
-      (println (str "load-slo summary: accounts=" accounts
-                    " events=" total-events
-                    " elapsedMs=" elapsed-ms)))))
+    (let [seed-t0 (System/nanoTime)
+          durations (atom [])
+          ok (atom 0)
+          fail (atom 0)]
+      (doseq [spec account-specs]
+        (let [t0 (System/nanoTime)]
+          (try
+            (post-seed! spec)
+            (swap! ok inc)
+            (catch Exception e
+              (swap! fail inc)
+              (throw e))
+            (finally
+              (swap! durations conj (/ (double (- (System/nanoTime) t0)) 1e6))))))
+      (let [seed-wall-ms (/ (double (- (System/nanoTime) seed-t0)) 1e6)
+            seed (stats/seed-summary {:ok @ok :fail @fail :durations-ms @durations :wall-ms seed-wall-ms})
+            pub-t0 (System/nanoTime)]
+        (with-open [producer (make-producer kafka-bootstrap)]
+          (doseq [{:keys [account-id card-id]} account-specs]
+            (publish-batch! producer :full
+                            {:count events-per-account
+                             :account-id account-id
+                             :card-id card-id
+                             :amount amount
+                             :currency currency
+                             :merchant-name merchant-name
+                             :rate-per-sec rate-per-sec
+                             :clear-delay-ms clear-delay-ms
+                             :event-id-prefix (str "slo-" account-id)})))
+        (let [publish {:wallMs (/ (double (- (System/nanoTime) pub-t0)) 1e6)
+                       :authCount total-events
+                       :clearCount total-events
+                       :settleCount total-events}
+              report (stats/load-slo-report {:accounts accounts
+                                             :events-per-account events-per-account
+                                             :seed seed
+                                             :publish publish})
+              json (json/write-str report)]
+          (println (str "load-slo-report: " json))
+          (when-let [path (System/getenv "LOAD_SLO_REPORT")]
+            (spit path json))
+          report)))))
 
 (defn run-publisher!
   [& {:keys [kafka-bootstrap account-id card-id count amount currency

@@ -76,6 +76,18 @@
   (let [record (ConsumerRecord. "ledger.auth.requested" 0 42 "key" "not-json{{{")]
     (is (false? (c/process-record! {:store :fake} record)))))
 
+(deftest process-record-does-not-zero-lag-gauge
+  (let [tel-store (atom-store/create)
+        record (ConsumerRecord. "ledger.auth.requested" 0 42 "key"
+                                "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\"}")]
+    (try
+      (tel/set-current! tel-store)
+      (with-redefs [svc/apply-auth! (fn [_ _] {:outcome :authorized})]
+        (is (true? (c/process-record! {:store :fake} record)))
+        (is (empty? (atom-store/gauges tel-store))))
+      (finally
+        (tel/reset-current!)))))
+
 (deftest process-record-emits-telemetry
   (let [tel-store (atom-store/create)
         service {:store :fake}
@@ -90,9 +102,55 @@
           (is (= "ledger.worker.process" (:name span)))
           (is (= "ledger.auth.requested" (:messaging.destination (:start-attrs span))))
           (is (= "success" (:outcome (:end-attrs span))))
-          (is (= "ledger_worker_process_duration_seconds" (:name duration)))))
+          (is (= "ledger_worker_process_duration_seconds" (:name duration)))
+          (is (= {:topic "ledger.auth.requested"} (:attrs duration)))
+          (is (not (contains? (:attrs duration) :account_id)))
+          (is (not (contains? (:attrs duration) :messaging.destination)))))
       (finally
         (tel/reset-current!)))))
+
+(deftest retryable-rejection-is-auth-or-clear-not-found
+  (is (true? (c/retryable-rejection? {:outcome :rejected :reason :auth-not-found})))
+  (is (true? (c/retryable-rejection? {:outcome :rejected :reason :clear-not-found})))
+  (is (false? (c/retryable-rejection? {:outcome :rejected :reason :amount-mismatch})))
+  (is (false? (c/retryable-rejection? {:outcome :cleared})))
+  (is (false? (c/retryable-rejection? {:outcome :authorized}))))
+
+(deftest process-record-does-not-commit-retryable-rejected
+  (let [record (ConsumerRecord. "ledger.clear.requested" 0 1 "a1"
+                                "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}")]
+    (with-redefs [svc/apply-clear! (fn [_ _] {:outcome :rejected :reason :auth-not-found})]
+      (is (false? (c/process-record! {:store :fake} record))))))
+
+(deftest process-record-commits-terminal-rejected
+  (let [record (ConsumerRecord. "ledger.clear.requested" 0 1 "a1"
+                                "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}")]
+    (with-redefs [svc/apply-clear! (fn [_ _] {:outcome :rejected :reason :amount-mismatch})]
+      (is (true? (c/process-record! {:store :fake} record))))))
+
+(deftest process-record-retryable-increments-counter
+  (let [tel-store (atom-store/create)
+        record (ConsumerRecord. "ledger.clear.requested" 0 1 "a1"
+                                "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}")]
+    (try
+      (tel/set-current! tel-store)
+      (with-redefs [svc/apply-clear! (fn [_ _] {:outcome :rejected :reason :auth-not-found})]
+        (c/process-record! {:store :fake} record)
+        (is (= 1 (get-in (atom-store/counters tel-store)
+                         ["ledger_worker_retries_total" {:reason "auth-not-found"}]))))
+      (finally
+        (tel/reset-current!)))))
+
+(deftest process-assigned-batch-continues-other-partitions
+  (let [committed (atom [])
+        r0-ok (ConsumerRecord. "ledger.auth.requested" 0 0 "a1" "{}")
+        r0-fail (ConsumerRecord. "ledger.auth.requested" 0 1 "a1" "{}")
+        r1-ok (ConsumerRecord. "ledger.auth.requested" 1 0 "a2" "{}")
+        process-fn (fn [r]
+                     (not (and (zero? (.partition r)) (= 1 (.offset r)))))]
+    (c/process-assigned-batch! process-fn #(swap! committed conj %) [r0-ok r0-fail r1-ok])
+    (is (= #{[0 0] [1 0]}
+           (set (map (fn [r] [(.partition r) (.offset r)]) @committed))))))
 
 (deftest process-batch-stops-at-first-failure
   (let [committed (atom [])
@@ -105,6 +163,18 @@
         commit-fn #(swap! committed conj %)]
     (c/process-batch! process-fn commit-fn records)
     (is (= [:r1] @committed))))
+
+(deftest worker-thread-count-defaults-to-four
+  (is (= 4 (c/worker-thread-count nil)))
+  (is (= 4 (c/worker-thread-count "0")))
+  (is (= 2 (c/worker-thread-count "2"))))
+
+(deftest assigned-topic-partitions-are-co-partitioned
+  (let [tps (c/assigned-topic-partitions 2 ["ledger.auth.requested" "ledger.clear.requested"])]
+    (is (= 2 (count tps)))
+    (is (every? #(= 2 (.partition %)) tps))
+    (is (= #{"ledger.auth.requested" "ledger.clear.requested"}
+           (set (map #(.topic %) tps))))))
 
 (deftest assert-broker-reachable-fails-loudly-when-down
   (let [ex (try

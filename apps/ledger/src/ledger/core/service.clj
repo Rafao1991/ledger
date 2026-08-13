@@ -61,27 +61,41 @@
 (defn- with-apply-span!
   [span-name account-id f]
   (let [tel (tel/current)
-        attrs {:account_id account-id :command span-name}
-        span (tel/start-span! tel span-name attrs)
+        span-attrs {:account_id account-id :command span-name}
+        metric-attrs {:command span-name}
+        span (tel/start-span! tel span-name span-attrs)
         t0 (System/nanoTime)]
     (try
       (let [r (f)]
         (tel/end-span! tel span
-                       (cond-> (assoc attrs :status :ok)
+                       (cond-> (assoc span-attrs :status :ok)
                          (:outcome r) (assoc :outcome (name (:outcome r)))))
         r)
       (catch Exception e
-        (tel/end-span! tel span (assoc attrs :status :error :error (.getMessage e)))
+        (tel/end-span! tel span (assoc span-attrs :status :error :error (.getMessage e)))
         (throw e))
       (finally
         (tel/record-duration-ms! tel "ledger_core_apply_duration_seconds"
                                  (/ (double (- (System/nanoTime) t0)) 1e6)
-                                 attrs)))))
+                                 metric-attrs)))))
 
 (defn seed!
-  [service seed]
-  (store/seed-customer! (:store service) seed)
-  :ok)
+  [service {:keys [account-id customer-id] :as seed}]
+  (let [tel (tel/current)
+        span-attrs {:account_id account-id :customer_id customer-id :command "ledger.seed"}
+        span (tel/start-span! tel "ledger.seed" span-attrs)
+        t0 (System/nanoTime)]
+    (try
+      (store/seed-customer! (:store service) seed)
+      (tel/end-span! tel span (assoc span-attrs :status :ok))
+      :ok
+      (catch Exception e
+        (tel/end-span! tel span (assoc span-attrs :status :error :error (.getMessage e)))
+        (throw e))
+      (finally
+        (tel/record-duration-ms! tel "ledger_core_seed_duration_seconds"
+                                 (/ (double (- (System/nanoTime) t0)) 1e6)
+                                 {:command "ledger.seed"})))))
 
 (defn apply-auth!
   [service {:keys [event-id account-id card-id] :as cmd}]

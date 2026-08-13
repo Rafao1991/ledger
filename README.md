@@ -322,43 +322,55 @@ Example heavier run: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.
 
 #### Demo SLOs (honest local targets)
 
-Not a production bank SLA. Numbers below apply only under local `MODE=load-slo` on this machine with Docker-only OTel (**Measured** 2026-08-12).
+Not a production bank SLA. Numbers apply only under local `MODE=load-slo` on this envelope with Docker-only OTel.
 
-Ladder on ~4 vCPU / 8 GiB Docker memory; each step + 40 Gateway reads. Heaviest run: **5000×100** (500k events). Session peak mem **~6.7 GiB (~84%)** at 5000×100; earlier `1000×N` runs sampled lower after cold restart / GC.
+**Envelope:** MacBook Pro M4 (24 GiB host); Docker Desktop **4 vCPU / 16 GiB**.
+**Named workload:** `ACCOUNTS=10000 EVENTS_PER_ACCOUNT=50` (~1.5M Kafka messages: auth+clear+settle).
+**Reproduce:** `make compose-up` then `ACCOUNTS=10000 EVENTS_PER_ACCOUNT=50 ./scripts/measure-slo.sh`
 
-| Load | Events | Peak RAM (sum containers) |
-| ---- | ------ | ------------------------- |
-| 100×10 | 1.0k | ~3.7 GiB (~48%) |
-| 150×8 | 1.2k | ~4.0 GiB (~51%) |
-| 200×8 | 1.6k | ~4.1 GiB (~53%) |
-| 250×8 | 2.0k | ~4.5 GiB (~57%) |
-| 300×8 | 2.4k | ~4.8 GiB (~60%) |
-| 350×8 | 2.8k | ~4.9 GiB (~61%) |
-| 400×8 | 3.2k | ~5.1 GiB (~63%) |
-| 450×8 | 3.6k | ~5.1 GiB (~64%) |
-| 500×8 | 4.0k | ~5.3 GiB (~66%) |
-| 550×8 | 4.4k | ~5.4 GiB (~68%) |
-| 1000×10 | 10k | ~4.3 GiB (~53%) — cold stack restart before run |
-| 1000×50 | 50k | ~4.9 GiB (~61%) — publish OK; Core still catching up at scrape |
-| **5000×100** | **500k** | **~6.7 GiB (~84%)** — exit 0; no OOM; **risky** on 8 GiB |
+Sanity (not the SLO run): `./scripts/run-load-slo.sh` still defaults to `100×5`.
 
-| SLO | Target | Measured | Signal |
-| --- | ------ | -------- | ------ |
-| Gateway availability (non-5xx) | ≥ 99% in demo window | **100%** (40/40 → 200 in every step) | `ledger_gateway_requests_total` |
-| Read latency | &lt; 300 ms unloaded; document under load | **~4–20 ms mean** across ladder; **5000×100 ~7 ms** `[5m]`; **do not trust PromQL p95** (default OTel buckets start at `le=5` s → bogus ~4.75 s) | `ledger_gateway_request_duration_seconds` |
-| Apply auth latency | Document baseline + under load | **~3–8 ms mean** across ladder (5000×100 auth **~8 ms** `[5m]`; sparse windows can spike) | `ledger_core_apply_duration_seconds` |
-| Consumer lag | &lt; 30 s in named scenario | **0** (MVP gauge) — see note; large publishes can finish before Core drains Kafka | `ledger_consumer_lag` / Kafka tooling |
-| Non-idempotent double-apply | 0 | Covered by unit tests (`make test`) | Replay same `eventId` → identical outcome |
+| Term | Meaning here |
+| ---- | ------------ |
+| SLI | Signal (p95, non-5xx ratio, offset lag, seed success) |
+| SLO | Internal target for this envelope |
+| SLA | Contract. **None.** |
 
-**Resource note (that host):** compose idle ~3.2 GiB. Peak session sum **~6.7 GiB (~84%)** at 5000×100 (core ~1.7 GiB, outbox ~1.5 GiB, datomic ~1.4 GiB). Past ~75% of 8 GiB without heap caps is **risky**; do not scale accounts further on 8 GiB. RAM samples are not strictly comparable across restarts.
+Market context (not claimed): issuer/processor talk tracks often cite auth p99 ~150–250 ms and ~99.9% monthly availability on a fleet — not one Datomic transactor.
 
-**Consumer lag gauge (MVP):** the in-proc consumer sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true Kafka offset lag. For real lag under load, use consumer-group tooling or Java-agent Kafka metrics.
+| SLI | Signal |
+| --- | ------ |
+| Seed success / p50 p95 p99 / accounts/s | `ledger_core_seed_duration_seconds` + simulator JSON |
+| Apply auth / clear / settle p50 p95 p99 | `ledger_core_apply_duration_seconds{command=…}` |
+| Worker process p50 p95 p99 | `ledger_worker_process_duration_seconds` |
+| Offset lag (sum) | `ledger_consumer_lag` (end − committed, labels topic+partition) |
+| Outbox p95 | `ledger_outbox_publish_duration_seconds` |
+| Gateway availability + read p95 | `ledger_gateway_requests_total`, `ledger_gateway_request_duration_seconds` |
+| Idempotent replay | `make test` |
 
-**p95 note:** app histograms use explicit buckets from **1 ms to 5 s** (`ledger.telemetry.duration-buckets` / gateway `duration-histogram-buckets.ts`). After `docker compose up -d --build core gateway`, PromQL `histogram_quantile(0.95, …)` on `ledger_*_duration_seconds` is meaningful. Old series with coarse buckets may linger until scrape rotation; prefer `[5m]` windows after rebuild. Very high label cardinality can still distort aggregates.
+| SLO | Target | Measured |
+| --- | ------ | -------- |
+| Seed success | 100% of 10k | **pass** 10000/10000 |
+| Seed p95 (Core) | &lt; 200 ms | **miss** (Prom `[5m]` NaN at scrape; seed had finished ~30 min earlier). Simulator p95 11.7 ms |
+| Gateway availability (observe window) | ≥ 99.5% | **pass** 100% (245/245) |
+| Gateway read p95 under load | &lt; 300 ms | **miss** (~1038 ms) |
+| Apply auth p95 while draining | &lt; 100 ms | **pass** ~18.7 ms |
+| Offset lag | 0 before 30 min after publish | **miss** (`lag_sum` 834399 at 30 min) |
+| Unexpected apply errors | 0 | **pass** (Core stayed up; no OOM) |
+| Non-idempotent double-apply | 0 | `make test` |
+
+Named run `2026-08-13` on 16 GiB (`docs/slo-runs/2026-08-13.json`): seed wall 56.6 s (176.8 accounts/s; simulator p50/p95/p99 = 4.1 / 11.7 / 25.2 ms). Publish wall 16.8 s (1.5M msgs). Worker process ~322/s at scrape. Peak RSS 13.1 GiB (baseline 2.6 GiB) against the 16 GiB Docker cap. Apply auth p50/p95/p99 ≈ 6.2 / 18.7 / 39.6 ms. Prior 12 GiB attempt OOM-killed Core: `docs/slo-runs/2026-08-13-12gib-oom.json`.
+
+**Honesty:** one Datomic transactor — 4 in-proc workers ≠ 4× TPS and ≠ a Core fleet. 10k accounts ≠ 150M. Lag is **offset** lag. If an SLO misses, the Measured cell says **miss** and the number.
+
+**p95:** explicit buckets 1 ms–5 s. After rebuild, `histogram_quantile` on `[5m]` is the window to use. Old coarse series can linger until scrape rotation.
 
 Example PromQL:
 
 ```promql
+# Core seed p95
+histogram_quantile(0.95, sum(rate(ledger_core_seed_duration_seconds_bucket[5m])) by (le))
+
 # Core apply p95
 histogram_quantile(0.95, sum(rate(ledger_core_apply_duration_seconds_bucket[5m])) by (le))
 
@@ -370,6 +382,9 @@ histogram_quantile(0.95, sum(rate(ledger_gateway_request_duration_seconds_bucket
 
 # Worker process p95 by topic
 histogram_quantile(0.95, sum(rate(ledger_worker_process_duration_seconds_bucket[5m])) by (le, topic))
+
+# Offset lag (sum across topic+partition)
+sum(ledger_consumer_lag)
 ```
 
 #### Scale narrative (~150M customers)
@@ -377,6 +392,7 @@ histogram_quantile(0.95, sum(rate(ledger_worker_process_duration_seconds_bucket[
 A laptop cannot host 150M accounts. The story is **partition design**:
 
 - **Shard key = `accountId`** — cards belong to an account; hot-path writes serialize per account.
+- **Local ingest** — 4 Kafka partitions and 4 in-proc workers; produce key `accountId` routes via `hash(accountId)`.
 - **Horizontal scale** — more Kafka partitions and Core instances keyed by `hash(accountId)`; each partition owns a disjoint account set.
 - **Local `N`** (e.g. 1k–10k via `MODE=load-slo`) validates **correctness and latency shape**, not capacity. Throughput at 150M comes from partition count and fleet size — not a bigger single-node Datomic on a dev machine.
 
@@ -391,7 +407,7 @@ Six-step summary — for the full walkthrough (HTTP vs gRPC, load tuning, termin
 3. Full lifecycle: `make compose-up` + `make run-sim`  
 4. Gateway reads: mint JWT + curl `/v1/account`, `/v1/cards`  
 5. Statements / payments / disputes: statement-close script + Gateway curls  
-6. Telemetry + load: `make compose-up` + `./scripts/run-load-slo.sh` + Jaeger/Prometheus  
+6. Telemetry + load: `make compose-up` + `./scripts/measure-slo.sh` + Jaeger/Prometheus  
 
 ## Project layout (high level)
 

@@ -86,12 +86,14 @@ COUNT=50 RATE_PER_SEC=20 make run-sim
 COUNT=5 CLEAR_DELAY_MS=1000 make run-sim
 ```
 
-### B) Carga SLO (`./scripts/run-load-slo.sh`)
+### B) Carga SLO (`./scripts/run-load-slo.sh` / `./scripts/measure-slo.sh`)
 
-O script fixa `MODE=load-slo` e usa defaults pensados para medir latência local. O publisher:
+`run-load-slo.sh` fixa `MODE=load-slo` e usa defaults pensados para medir latência local (sanity: `100×5`). Para a **run nomeada de SLO**, use `measure-slo.sh` — faz seed via **gRPC in-process** ao Core, publica, espera o drain e grava `docs/slo-runs/YYYY-MM-DD.json`.
 
-1. Faz **seed** de `ACCOUNTS` contas (`slo-a1`…`slo-aN`, cartões `card-1`…`card-N`).
-2. Por conta, publica `EVENTS_PER_ACCOUNT` bursts **auth → clear → settle**.
+O publisher:
+
+1. Faz **seed** de `ACCOUNTS` contas (`slo-a1`…`slo-aN`, cartões `card-1`…`card-N`) — gRPC ao Core, não Kafka.
+2. Por conta, publica `EVENTS_PER_ACCOUNT` bursts **auth → clear → settle** (chave Kafka = `accountId`).
 3. Total de auths ≈ `ACCOUNTS × EVENTS_PER_ACCOUNT` (cada ciclo `full` gera mais mensagens Kafka além do auth).
 
 | Variável | Padrão | Uso |
@@ -107,6 +109,7 @@ O script fixa `MODE=load-slo` e usa defaults pensados para medir latência local
 
 - Padrão: `100 × 5 = 500` auths.
 - Exemplo pesado do README: `1000 × 5 = 5000` auths.
+- **Carga nomeada de SLO:** `10000 × 50` (~1,5M mensagens Kafka) — pesada; comece com os defaults antes de subir.
 - Faixa honesta no notebook: ~1k–10k contas (valida corretude e *shape* de latência, não capacidade de produção).
 
 ```bash
@@ -116,7 +119,10 @@ ACCOUNTS=10 EVENTS_PER_ACCOUNT=2 ./scripts/run-load-slo.sh
 # Padrão
 ./scripts/run-load-slo.sh
 
-# Pesado
+# Medição nomeada de SLO (após compose-up)
+ACCOUNTS=10000 EVENTS_PER_ACCOUNT=50 ./scripts/measure-slo.sh
+
+# Publish pesado apenas
 ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh
 
 # Pesado mas com throttle (não esmaga a máquina)
@@ -327,17 +333,19 @@ Substitua `SEU_CLEAR_ID` por um ID de clear válido (obtido após um ciclo `full
 
 **Objetivo:** ver traces e métricas sob carga nomeada — não fingir 150M de clientes num laptop.
 
-A telemetria já está rodando após `make compose-up`. Gere tráfego e abra as UIs:
+A telemetria já está rodando após `make compose-up`. Comece com a run de sanity nos defaults, depois use o script de medição nomeada:
 
 ```bash
 make compose-up
 
-# Carga (comece leve)
-ACCOUNTS=10 EVENTS_PER_ACCOUNT=2 ./scripts/run-load-slo.sh
+# Sanity (padrão 100×5)
+./scripts/run-load-slo.sh
 
-# Depois suba gradualmente
-ACCOUNTS=100 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh
+# Medição nomeada de SLO (pesada: 10k×50 — só após sanity ok)
+ACCOUNTS=10000 EVENTS_PER_ACCOUNT=50 ./scripts/measure-slo.sh
 ```
+
+O seed acontece via **gRPC in-process** ao Core; Kafka carrega auth/clear/settle após o seed. O ingest local usa **4 partições / 4 workers in-process** keyed por `accountId`.
 
 **UIs:**
 
@@ -364,7 +372,7 @@ Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#7-telemetri
 3. compose-up + sim    → rede de cartão assíncrona (consumer in-process)
 4. Gateway + JWT       → API pública leitura/escrita síncrona
 5. statement/pay/disp  → assíncrono vs síncrono no mesmo Core
-6. otel + load-slo     → observar sob N contas locais
+6. otel + measure-slo → observar sob N contas locais
 ```
 
 **gRPC:** leia `proto/ledger/v1/core.proto` e rode `gen-proto.sh` depois que o roteiro estiver sólido — é o protocolo de fio para Gateway, ferramentas e seed do Simulator; o ciclo Kafka usa chamadas diretas ao service dentro do Core.
