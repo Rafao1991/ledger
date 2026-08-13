@@ -1,4 +1,5 @@
 import { metrics, trace, SpanStatusCode } from '@opentelemetry/api';
+import { DURATION_HISTOGRAM_BOUNDARIES_S } from './duration-histogram-buckets';
 import { TelemetryAttrs, TelemetryRecorder, TelemetrySpanHandle } from './telemetry.types';
 
 function toOtelAttrs(attrs: TelemetryAttrs): Record<string, string | number | boolean> {
@@ -43,7 +44,10 @@ export class OtelRecorder implements TelemetryRecorder {
   recordDurationSeconds(name: string, durationSeconds: number, attrs: TelemetryAttrs): void {
     let hist = this.histograms.get(name);
     if (!hist) {
-      hist = this.meter.createHistogram(name, { unit: 's' });
+      hist = this.meter.createHistogram(name, {
+        unit: 's',
+        advice: { explicitBucketBoundaries: [...DURATION_HISTOGRAM_BOUNDARIES_S] },
+      });
       this.histograms.set(name, hist);
     }
     hist.record(durationSeconds, toOtelAttrs(attrs));

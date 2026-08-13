@@ -1,5 +1,6 @@
 (ns ledger.telemetry.otel
-  (:require [ledger.telemetry :as tel])
+  (:require [ledger.telemetry :as tel]
+            [ledger.telemetry.duration-buckets :as duration-buckets])
   (:import [io.opentelemetry.api GlobalOpenTelemetry]
            [io.opentelemetry.api.common Attributes AttributesBuilder]
            [io.opentelemetry.api.metrics DoubleGauge DoubleHistogram LongCounter]
@@ -94,7 +95,8 @@
       (safe-call
        (fn []
          (let [^DoubleHistogram histogram
-               (.build (.histogramBuilder (meter) name))]
+               (.build (doto (.histogramBuilder (meter) name)
+                        (.setExplicitBucketBoundariesAdvice (duration-buckets/boundaries-list))))]
            (.record histogram (/ duration-ms 1000.0) (attrs->otel attrs))))))
 
     (set-gauge! [_ name value attrs]

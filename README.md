@@ -354,7 +354,7 @@ Ladder on ~4 vCPU / 8 GiB Docker memory; each step + 40 Gateway reads. Heavies
 
 **Consumer lag gauge (MVP):** the in-proc consumer sets `ledger_consumer_lag` to `0` on each successful `process-record` — a health proxy, not true Kafka offset lag. For real lag under load, use consumer-group tooling or Java-agent Kafka metrics.
 
-**p95 note:** until histograms use millisecond-scale explicit buckets, report **means** (or client-side timings). `histogram_quantile(0.95, …)` on the current export is misleading.
+**p95 note:** app histograms use explicit buckets from **1 ms to 5 s** (`ledger.telemetry.duration-buckets` / gateway `duration-histogram-buckets.ts`). After `docker compose up -d --build core gateway`, PromQL `histogram_quantile(0.95, …)` on `ledger_*_duration_seconds` is meaningful. Old series with coarse buckets may linger until scrape rotation; prefer `[5m]` windows after rebuild. Very high label cardinality can still distort aggregates.
 
 Example PromQL:
 
