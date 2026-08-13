@@ -8,7 +8,7 @@
            (java.util Properties)
            (java.util.concurrent TimeUnit)
            (org.apache.kafka.clients.admin AdminClientConfig KafkaAdminClient)
-           (org.apache.kafka.clients.consumer ConsumerConfig ConsumerRecords KafkaConsumer OffsetAndMetadata)
+           (org.apache.kafka.clients.consumer ConsumerConfig ConsumerRecord ConsumerRecords KafkaConsumer OffsetAndMetadata)
            (org.apache.kafka.common TopicPartition)
            (org.apache.kafka.common.serialization StringDeserializer)))
 
@@ -188,13 +188,16 @@
         (println (str "ledger.worker.lag: " (.getMessage e)))))))
 
 (defn process-batch!
-  "Process records in order; commit each success; stop at first failure."
+  "Process records in order; commit each success; stop at first failure.
+   Returns the failed record, or nil if the batch drained."
   [process-fn commit-fn records]
   (loop [rs (seq records)]
-    (when-let [r (first rs)]
-      (when (process-fn r)
-        (commit-fn r)
-        (recur (rest rs))))))
+    (if-let [r (first rs)]
+      (if (process-fn r)
+        (do (commit-fn r)
+            (recur (rest rs)))
+        r)
+      nil)))
 
 (defn records-by-topic-partition
   [records]
@@ -202,11 +205,27 @@
        (group-by (fn [r] (TopicPartition. (.topic r) (.partition r))))
        (into {} (map (fn [[tp rs]] [tp (vec (sort-by #(.offset %) rs))])))))
 
+(defn record->seek-args
+  [^ConsumerRecord record]
+  [(TopicPartition. (.topic record) (.partition record)) (.offset record)])
+
+(defn seek-to-record!
+  [consumer record]
+  (let [[tp offset] (record->seek-args record)]
+    (.seek consumer tp offset)))
+
 (defn process-assigned-batch!
-  "Fail-stop per TopicPartition; other partitions in the same poll still run."
-  [process-fn commit-fn records]
-  (doseq [[_ rs] (records-by-topic-partition records)]
-    (process-batch! process-fn commit-fn rs)))
+  "Fail-stop per TopicPartition; other partitions in the same poll still run.
+   seek-fn is called with the failed record (not committed). Returns true if any seek ran."
+  ([process-fn commit-fn records]
+   (process-assigned-batch! process-fn commit-fn (fn [_]) records))
+  ([process-fn commit-fn seek-fn records]
+   (let [sought? (atom false)]
+     (doseq [[_ rs] (records-by-topic-partition records)]
+       (when-let [failed (process-batch! process-fn commit-fn rs)]
+         (seek-fn failed)
+         (reset! sought? true)))
+     @sought?)))
 
 (defn commit-record!
   [^KafkaConsumer consumer record]
@@ -256,6 +275,13 @@
   ([]
    (worker-thread-count (System/getenv "LEDGER_WORKER_THREADS"))))
 
+(defn retry-backoff-ms
+  ([s]
+   (let [n (try (some-> s not-empty Long/parseLong) (catch Exception _ nil))]
+     (if (and n (pos? n)) n 50)))
+  ([]
+   (retry-backoff-ms (System/getenv "LEDGER_WORKER_RETRY_BACKOFF_MS"))))
+
 (defn assigned-topic-partitions
   [thread-index topic-names]
   (mapv #(TopicPartition. % (int thread-index)) topic-names))
@@ -274,10 +300,13 @@
                   (str/join ", " (map #(str (.topic %) "-" (.partition %)) tps))
                   " (bootstrap " kafka-bootstrap ")"))
     (loop []
-      (let [records (.poll consumer (Duration/ofMillis poll-ms))]
-        (process-assigned-batch! #(process-record! service %)
-                                 #(commit-record! consumer %)
-                                 (records-seq records))
+      (let [records (.poll consumer (Duration/ofMillis poll-ms))
+            sought? (process-assigned-batch! #(process-record! service %)
+                                             #(commit-record! consumer %)
+                                             #(seek-to-record! consumer %)
+                                             (records-seq records))]
+        (when sought?
+          (Thread/sleep (retry-backoff-ms)))
         (record-consumer-lag! (tel/current) consumer)
         (recur)))))
 

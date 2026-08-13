@@ -141,6 +141,42 @@
       (finally
         (tel/reset-current!)))))
 
+(deftest record-seek-args-use-record-offset
+  (let [r (ConsumerRecord. "ledger.settle.requested" 0 1 "a1" "{}")
+        [tp offset] (c/record->seek-args r)]
+    (is (= "ledger.settle.requested" (.topic tp)))
+    (is (= 0 (.partition tp)))
+    (is (= 1 offset))))
+
+(deftest process-assigned-batch-seeks-failed-partition-only
+  (let [committed (atom [])
+        sought (atom [])
+        r0-ok (ConsumerRecord. "ledger.auth.requested" 0 0 "a1" "{}")
+        r0-fail (ConsumerRecord. "ledger.auth.requested" 0 1 "a1" "{}")
+        r1-ok (ConsumerRecord. "ledger.auth.requested" 1 0 "a2" "{}")
+        process-fn (fn [r]
+                     (not (and (zero? (.partition r)) (= 1 (.offset r)))))
+        sought? (c/process-assigned-batch!
+                 process-fn
+                 #(swap! committed conj %)
+                 #(swap! sought conj %)
+                 [r0-ok r0-fail r1-ok])]
+    (is (true? sought?))
+    (is (= #{[0 0] [1 0]}
+           (set (map (fn [r] [(.partition r) (.offset r)]) @committed))))
+    (is (= [[0 1]]
+           (map (fn [r] [(.partition r) (.offset r)]) @sought)))))
+
+(deftest process-assigned-batch-no-seek-when-all-ok
+  (let [sought (atom [])
+        r (ConsumerRecord. "ledger.auth.requested" 0 0 "a1" "{}")]
+    (is (false? (c/process-assigned-batch!
+                 (constantly true)
+                 (fn [_])
+                 #(swap! sought conj %)
+                 [r])))
+    (is (= [] @sought))))
+
 (deftest process-assigned-batch-continues-other-partitions
   (let [committed (atom [])
         r0-ok (ConsumerRecord. "ledger.auth.requested" 0 0 "a1" "{}")
@@ -160,9 +196,24 @@
                        :r1 true
                        :r2 false
                        :r3 true))
-        commit-fn #(swap! committed conj %)]
-    (c/process-batch! process-fn commit-fn records)
-    (is (= [:r1] @committed))))
+        commit-fn #(swap! committed conj %)
+        failed (c/process-batch! process-fn commit-fn records)]
+    (is (= [:r1] @committed))
+    (is (= :r2 failed))))
+
+(deftest process-batch-nil-when-all-ok
+  (let [committed (atom [])]
+    (is (nil? (c/process-batch! (constantly true)
+                                #(swap! committed conj %)
+                                [:a :b])))
+    (is (= [:a :b] @committed))))
+
+(deftest retry-backoff-ms-defaults-to-50
+  (is (= 50 (c/retry-backoff-ms nil)))
+  (is (= 50 (c/retry-backoff-ms "")))
+  (is (= 50 (c/retry-backoff-ms "0")))
+  (is (= 50 (c/retry-backoff-ms "nope")))
+  (is (= 100 (c/retry-backoff-ms "100"))))
 
 (deftest worker-thread-count-defaults-to-four
   (is (= 4 (c/worker-thread-count nil)))

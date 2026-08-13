@@ -315,8 +315,12 @@ Controles de carga:
 | Variável | Padrão | Uso |
 | -------- | ------ | --- |
 | `ACCOUNTS` | `100` | Contas para seed |
-| `EVENTS_PER_ACCOUNT` | `5` | bursts auth→clear→settle por conta |
+| `EVENTS_PER_ACCOUNT` | `5` | ciclos auth/clear/settle por conta (timeline mista) |
 | `AMOUNT` | `100` | Unidades menores |
+| `LOAD_SLO_RNG_SEED` | unset | Opcional long; mesma seed → mesma ordem de publish |
+| `CLEAR_LAG_MIN` / `CLEAR_LAG_MAX` | `0.05` / `0.40` | Lag virtual após auth (adimensional) |
+| `SETTLE_LAG_MIN` / `SETTLE_LAG_MAX` | `0.05` / `0.40` | Lag virtual após clear |
+| `LEDGER_WORKER_RETRY_BACKOFF_MS` | `50` | Sleep após seek no ingest |
 
 Exemplo mais pesado: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh`
 
@@ -351,7 +355,7 @@ Contexto de mercado (não reivindicado): conversas de emissor/processadora costu
 | SLO | Alvo | Medido |
 | --- | ---- | ------ |
 | Sucesso do seed | 100% das 10k | **pass** 10000/10000 |
-| Seed p95 (Core) | &lt; 200 ms | **miss** (Prom `[5m]` NaN no scrape; seed já tinha acabado ~30 min antes). Simulator p95 11,7 ms |
+| Seed p95 (Core) | &lt; 200 ms | **miss** (Prom `[5m]` NaN no scrape; seed já tinha acabado ~30 min antes). Simulator p95 11,7 ms <!-- histograma de seed do Core é o SLI; célula SLO da run nomeada pode usar simulator p95 quando a janela `[5m]` do scrape está vazia --> |
 | Disponibilidade do Gateway (janela de observação) | ≥ 99,5% | **pass** 100% (245/245) |
 | Gateway read p95 sob carga | &lt; 300 ms | **miss** (~1038 ms) |
 | Apply auth p95 durante drain | &lt; 100 ms | **pass** ~18,7 ms |
@@ -361,7 +365,7 @@ Contexto de mercado (não reivindicado): conversas de emissor/processadora costu
 
 Run nomeada `2026-08-13` em 16 GiB (`docs/slo-runs/2026-08-13.json`): parede de seed 56,6 s (176,8 contas/s; simulator p50/p95/p99 = 4,1 / 11,7 / 25,2 ms). Parede de publish 16,8 s (1,5M msgs). Worker process ~322/s no scrape. Pico RSS 13,1 GiB (baseline 2,6 GiB) contra o teto Docker de 16 GiB. Apply auth p50/p95/p99 ≈ 6,2 / 18,7 / 39,6 ms. Tentativa anterior em 12 GiB matou o Core por OOM: `docs/slo-runs/2026-08-13-12gib-oom.json`.
 
-**Honestidade:** um transactor Datomic — 4 workers in-process ≠ 4× TPS e ≠ frota de Core. 10k contas ≠ 150M. Lag é lag de **offset**. Se um SLO falhar, a célula Medido diz **miss** e o número.
+**Honestidade:** um transactor Datomic — 4 workers in-process ≠ 4× TPS e ≠ frota de Core. 10k contas ≠ 150M. Lag é lag de **offset**. No ingest, workers fazem seek no offset que falhou após reject retryável — senão o `poll` do Kafka pularia o resto da partição. Se um SLO falhar, a célula Medido diz **miss** e o número.
 
 **p95:** buckets explícitos 1 ms–5 s. Após rebuild, `histogram_quantile` em `[5m]` é a janela a usar. Séries grosseiras antigas podem persistir até rotação de scrape.
 

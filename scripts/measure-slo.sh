@@ -126,9 +126,12 @@ import json, os, sys
 
 def float_or_none(raw):
     v = (raw or "").strip()
-    if v in ("", "None"):
+    if v in ("", "None", "nan", "NaN"):
         return None
-    return float(v)
+    x = float(v)
+    if x != x:  # NaN
+        return None
+    return x
 
 prom = {
     "lag_sum": float_or_none(os.environ.get("PROM_LAG_SUM")),
@@ -149,6 +152,9 @@ baseline, peak = float(sys.argv[3]), float(sys.argv[4])
 ok, total = int(sys.argv[5]), int(sys.argv[6])
 avail = (ok / total) if total else None
 seed_p95 = prom.get("seed_p95_s")
+if seed_p95 is None:
+    sim_ms = sim.get("seed", {}).get("p95Ms")
+    seed_p95 = (sim_ms / 1000.0) if sim_ms is not None else None
 apply_p95 = prom.get("apply_auth_p95_s")
 read_p95 = prom.get("gateway_read_p95_s")
 slo = {

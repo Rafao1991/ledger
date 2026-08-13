@@ -315,8 +315,12 @@ Load knobs:
 | Variable | Default | Purpose |
 | -------- | ------- | ------- |
 | `ACCOUNTS` | `100` | Accounts to seed |
-| `EVENTS_PER_ACCOUNT` | `5` | auth→clear→settle bursts each |
+| `EVENTS_PER_ACCOUNT` | `5` | auth/clear/settle cycles per account (mixed timeline) |
 | `AMOUNT` | `100` | Minor units |
+| `LOAD_SLO_RNG_SEED` | unset | Optional long; same seed → same publish order |
+| `CLEAR_LAG_MIN` / `CLEAR_LAG_MAX` | `0.05` / `0.40` | Virtual lag after auth (unitless) |
+| `SETTLE_LAG_MIN` / `SETTLE_LAG_MAX` | `0.05` / `0.40` | Virtual lag after clear |
+| `LEDGER_WORKER_RETRY_BACKOFF_MS` | `50` | Sleep after ingest seek |
 
 Example heavier run: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh`
 
@@ -351,7 +355,7 @@ Market context (not claimed): issuer/processor talk tracks often cite auth p99 ~
 | SLO | Target | Measured |
 | --- | ------ | -------- |
 | Seed success | 100% of 10k | **pass** 10000/10000 |
-| Seed p95 (Core) | &lt; 200 ms | **miss** (Prom `[5m]` NaN at scrape; seed had finished ~30 min earlier). Simulator p95 11.7 ms |
+| Seed p95 (Core) | &lt; 200 ms | **miss** (Prom `[5m]` NaN at scrape; seed had finished ~30 min earlier). Simulator p95 11.7 ms <!-- Core seed histogram is the SLI; named-run SLO cell may use simulator p95 when `[5m]` scrape window is empty --> |
 | Gateway availability (observe window) | ≥ 99.5% | **pass** 100% (245/245) |
 | Gateway read p95 under load | &lt; 300 ms | **miss** (~1038 ms) |
 | Apply auth p95 while draining | &lt; 100 ms | **pass** ~18.7 ms |
@@ -361,7 +365,7 @@ Market context (not claimed): issuer/processor talk tracks often cite auth p99 ~
 
 Named run `2026-08-13` on 16 GiB (`docs/slo-runs/2026-08-13.json`): seed wall 56.6 s (176.8 accounts/s; simulator p50/p95/p99 = 4.1 / 11.7 / 25.2 ms). Publish wall 16.8 s (1.5M msgs). Worker process ~322/s at scrape. Peak RSS 13.1 GiB (baseline 2.6 GiB) against the 16 GiB Docker cap. Apply auth p50/p95/p99 ≈ 6.2 / 18.7 / 39.6 ms. Prior 12 GiB attempt OOM-killed Core: `docs/slo-runs/2026-08-13-12gib-oom.json`.
 
-**Honesty:** one Datomic transactor — 4 in-proc workers ≠ 4× TPS and ≠ a Core fleet. 10k accounts ≠ 150M. Lag is **offset** lag. If an SLO misses, the Measured cell says **miss** and the number.
+**Honesty:** one Datomic transactor — 4 in-proc workers ≠ 4× TPS and ≠ a Core fleet. 10k accounts ≠ 150M. Lag is **offset** lag. On ingest, workers seek to the failed offset after a retryable reject — otherwise Kafka `poll` would skip the rest of the partition. If an SLO misses, the Measured cell says **miss** and the number.
 
 **p95:** explicit buckets 1 ms–5 s. After rebuild, `histogram_quantile` on `[5m]` is the window to use. Old coarse series can linger until scrape rotation.
 

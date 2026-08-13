@@ -157,6 +157,96 @@
   [prefix n]
   (str prefix "-" n "-" (UUID/randomUUID)))
 
+(defn parse-lag-range
+  [min-s max-s default-min default-max]
+  (let [parse (fn [s]
+                (try (some-> s not-empty Double/parseDouble)
+                     (catch Exception _ nil)))
+        lo (parse min-s)
+        hi (parse max-s)]
+    (if (and lo hi (pos? lo) (pos? hi) (< lo hi))
+      [lo hi]
+      [default-min default-max])))
+
+(defn- rand-uniform
+  [^java.util.Random rng lo hi]
+  (+ lo (* (- hi lo) (.nextDouble rng))))
+
+(defn plan-load-slo-cycles
+  [account-specs events-per-account ^java.util.Random rng
+   {:keys [amount currency merchant-name
+           clear-lag-min clear-lag-max settle-lag-min settle-lag-max]
+    :or {amount 100 currency "BRL" merchant-name "Simulator Shop"
+         clear-lag-min 0.05 clear-lag-max 0.40
+         settle-lag-min 0.05 settle-lag-max 0.40}}]
+  (vec
+   (for [{:keys [account-id card-id]} account-specs
+         n (range 1 (inc events-per-account))]
+     (let [auth-at (rand-uniform rng 0.0 1.0)
+           clear-at (+ auth-at (rand-uniform rng clear-lag-min clear-lag-max))
+           settle-at (+ clear-at (rand-uniform rng settle-lag-min settle-lag-max))
+           prefix (str "slo-" account-id)]
+       {:account-id account-id
+        :card-id card-id
+        :n n
+        :auth-id (unique-event-id prefix n)
+        :clear-id (unique-event-id (str prefix "-c") n)
+        :settle-id (unique-event-id (str prefix "-s") n)
+        :auth-at auth-at
+        :clear-at clear-at
+        :settle-at settle-at
+        :amount amount
+        :currency currency
+        :merchant-name merchant-name}))))
+
+(def ^:private kind-rank {:auth 0 :clear 1 :settle 2})
+
+(defn timeline-load-slo-events
+  [cycles]
+  (->> cycles
+       (mapcat (fn [c]
+                 [{:t (:auth-at c) :kind :auth :cycle c}
+                  {:t (:clear-at c) :kind :clear :cycle c}
+                  {:t (:settle-at c) :kind :settle :cycle c}]))
+       (sort-by (juxt :t
+                      (comp kind-rank :kind)
+                      (comp :account-id :cycle)
+                      (comp :n :cycle)))
+       vec))
+
+(defn flush-producer!
+  [producer]
+  (.flush producer))
+
+(defn publish-load-slo-timeline!
+  [producer events rate-per-sec]
+  (let [interval-ms (when (and rate-per-sec (pos? rate-per-sec))
+                      (long (/ 1000 rate-per-sec)))]
+    (doseq [[i {:keys [kind cycle]}] (map-indexed vector events)]
+      (let [{:keys [account-id card-id amount currency merchant-name
+                    auth-id clear-id settle-id]} cycle]
+        (case kind
+          :auth
+          (let [msg (make-auth-msg {:event-id auth-id :account-id account-id :card-id card-id
+                                    :amount amount :currency currency
+                                    :merchant-name merchant-name :auth-id auth-id})]
+            (publish-auth! producer topic msg)
+            (println (str "Published auth event=" auth-id " amount=" amount)))
+          :clear
+          (let [msg (make-clear-msg {:event-id clear-id :account-id account-id :card-id card-id
+                                     :auth-id auth-id :amount amount :currency currency
+                                     :clear-id clear-id})]
+            (publish-clear! producer msg)
+            (println (str "Published clear event=" clear-id " authId=" auth-id " amount=" amount)))
+          :settle
+          (let [msg (make-settle-msg {:event-id settle-id :account-id account-id :card-id card-id
+                                      :clear-id clear-id :settlement-id settle-id})]
+            (publish-settle! producer msg)
+            (println (str "Published settle event=" settle-id " clearId=" clear-id)))))
+      (when (and interval-ms (< (inc i) (count events)))
+        (Thread/sleep interval-ms)))
+    (flush-producer! producer)))
+
 (defn publish-lifecycle!
   [producer mode {:keys [clear-delay-ms account-id card-id amount currency auth-id n event-id-prefix]
                   :or {event-id-prefix "sim"}}]
@@ -313,15 +403,14 @@
 
 (defn run-load-slo-publisher!
   [& {:keys [kafka-bootstrap accounts events-per-account amount currency
-             merchant-name credit-limit clear-delay-ms rate-per-sec]
+             merchant-name credit-limit rate-per-sec]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
            accounts (some-> (System/getenv "ACCOUNTS") parse-long)
            events-per-account (some-> (System/getenv "EVENTS_PER_ACCOUNT") parse-long)
            amount (some-> (System/getenv "AMOUNT") parse-long)
            currency (or (System/getenv "CURRENCY") "BRL")
            merchant-name (or (System/getenv "MERCHANT_NAME") "Simulator Shop")
-           rate-per-sec (some-> (System/getenv "RATE_PER_SEC") parse-double)
-           clear-delay-ms (some-> (System/getenv "CLEAR_DELAY_MS") parse-long)}}]
+           rate-per-sec (some-> (System/getenv "RATE_PER_SEC") parse-double)}}]
   (let [accounts (or accounts 100)
         events-per-account (or events-per-account 5)
         amount (or amount 100)
@@ -346,19 +435,24 @@
               (swap! durations conj (/ (double (- (System/nanoTime) t0)) 1e6))))))
       (let [seed-wall-ms (/ (double (- (System/nanoTime) seed-t0)) 1e6)
             seed (stats/seed-summary {:ok @ok :fail @fail :durations-ms @durations :wall-ms seed-wall-ms})
-            pub-t0 (System/nanoTime)]
+            pub-t0 (System/nanoTime)
+            rng (if-let [s (not-empty (System/getenv "LOAD_SLO_RNG_SEED"))]
+                  (java.util.Random. (Long/parseLong s))
+                  (java.util.Random.))
+            [cmin cmax] (parse-lag-range (System/getenv "CLEAR_LAG_MIN")
+                                         (System/getenv "CLEAR_LAG_MAX")
+                                         0.05 0.40)
+            [smin smax] (parse-lag-range (System/getenv "SETTLE_LAG_MIN")
+                                         (System/getenv "SETTLE_LAG_MAX")
+                                         0.05 0.40)
+            cycles (plan-load-slo-cycles account-specs events-per-account rng
+                                         {:amount amount :currency currency
+                                          :merchant-name merchant-name
+                                          :clear-lag-min cmin :clear-lag-max cmax
+                                          :settle-lag-min smin :settle-lag-max smax})
+            events (timeline-load-slo-events cycles)]
         (with-open [producer (make-producer kafka-bootstrap)]
-          (doseq [{:keys [account-id card-id]} account-specs]
-            (publish-batch! producer :full
-                            {:count events-per-account
-                             :account-id account-id
-                             :card-id card-id
-                             :amount amount
-                             :currency currency
-                             :merchant-name merchant-name
-                             :rate-per-sec rate-per-sec
-                             :clear-delay-ms clear-delay-ms
-                             :event-id-prefix (str "slo-" account-id)})))
+          (publish-load-slo-timeline! producer events rate-per-sec))
         (let [publish {:wallMs (/ (double (- (System/nanoTime) pub-t0)) 1e6)
                        :authCount total-events
                        :clearCount total-events

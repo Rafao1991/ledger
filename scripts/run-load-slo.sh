@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # For SLI scrape + Gateway probes + run artifact, use ./scripts/measure-slo.sh
 #
-# Named laptop load: seed N accounts, publish auth→clear→settle bursts per account.
+# Named laptop load: seed N accounts, publish mixed virtual timeline
+# (auth/clear/settle cycles per account, not per-account bursts).
 #
 # Env (optional):
 #   KAFKA_BOOTSTRAP       default localhost:9092
@@ -10,7 +11,11 @@
 #   EVENTS_PER_ACCOUNT  default 5
 #   AMOUNT              default 100
 #   CURRENCY            default BRL
-#   CLEAR_DELAY_MS      default 0 (set for staged lifecycle timing)
+#   LOAD_SLO_RNG_SEED   optional; same seed → same publish order
+#   CLEAR_LAG_MIN       default 0.05 (virtual lag after auth, unitless)
+#   CLEAR_LAG_MAX       default 0.40
+#   SETTLE_LAG_MIN      default 0.05 (virtual lag after clear, unitless)
+#   SETTLE_LAG_MAX      default 0.40
 #
 # Usage:
 #   ./scripts/run-load-slo.sh

@@ -93,15 +93,18 @@ COUNT=5 CLEAR_DELAY_MS=1000 make run-sim
 O publisher:
 
 1. Faz **seed** de `ACCOUNTS` contas (`slo-a1`…`slo-aN`, cartões `card-1`…`card-N`) — gRPC ao Core, não Kafka.
-2. Por conta, publica `EVENTS_PER_ACCOUNT` bursts **auth → clear → settle** (chave Kafka = `accountId`).
+2. Planeja `EVENTS_PER_ACCOUNT` ciclos por conta com `auth-at < clear-at < settle-at` virtual, ordena todos os eventos e publica em tópicos mistos (chave Kafka = `accountId`). Workers fazem seek em `auth-not-found` / `clear-not-found` retryáveis para não pular a partição.
 3. Total de auths ≈ `ACCOUNTS × EVENTS_PER_ACCOUNT` (cada ciclo `full` gera mais mensagens Kafka além do auth).
 
 | Variável | Padrão | Uso |
 | -------- | ------ | --- |
 | `ACCOUNTS` | `100` | Contas seedadas no Core |
-| `EVENTS_PER_ACCOUNT` | `5` | Ciclos auth→clear→settle por conta |
+| `EVENTS_PER_ACCOUNT` | `5` | Ciclos auth/clear/settle por conta (timeline mista) |
 | `AMOUNT` | `100` | Valor por auth |
-| `CLEAR_DELAY_MS` | `0` no script | Delay no ciclo (`0` = o mais apertado) |
+| `LOAD_SLO_RNG_SEED` | unset | Long opcional; mesmo seed → mesma ordem de publish |
+| `CLEAR_LAG_MIN` / `CLEAR_LAG_MAX` | `0.05` / `0.40` | Lag virtual após auth (sem unidade) |
+| `SETTLE_LAG_MIN` / `SETTLE_LAG_MAX` | `0.05` / `0.40` | Lag virtual após clear |
+| `LEDGER_WORKER_RETRY_BACKOFF_MS` | `50` | Sleep após seek no ingest |
 | `RATE_PER_SEC` | opcional | Throttle entre eventos |
 | `CURRENCY` | `BRL` | Moeda |
 

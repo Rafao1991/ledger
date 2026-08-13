@@ -138,6 +138,108 @@
 (deftest kafka-record-key-is-account-id
   (is (= "slo-a1" (pub/kafka-record-key {:account-id "slo-a1" :event-id "e1"}))))
 
+(deftest parse-lag-range-falls-back
+  (is (= [0.05 0.40] (pub/parse-lag-range nil nil 0.05 0.40)))
+  (is (= [0.05 0.40] (pub/parse-lag-range "0.9" "0.1" 0.05 0.40)))
+  (is (= [0.1 0.2] (pub/parse-lag-range "0.1" "0.2" 0.05 0.40))))
+
+(deftest plan-load-slo-cycles-causal-and-repeatable
+  (let [specs [{:account-id "slo-a1" :card-id "card-1"}
+               {:account-id "slo-a2" :card-id "card-2"}]
+        opts {:amount 100 :currency "BRL" :merchant-name "Shop"
+              :clear-lag-min 0.05 :clear-lag-max 0.40
+              :settle-lag-min 0.05 :settle-lag-max 0.40}
+        a (pub/plan-load-slo-cycles specs 2 (java.util.Random. 42) opts)
+        b (pub/plan-load-slo-cycles specs 2 (java.util.Random. 42) opts)]
+    (is (= 4 (count a)))
+    (is (every? #(< (:auth-at %) (:clear-at %) (:settle-at %)) a))
+    (is (= (map (juxt :account-id :n :auth-at :clear-at :settle-at) a)
+           (map (juxt :account-id :n :auth-at :clear-at :settle-at) b)))
+    (is (= 4 (count (set (map :auth-id a)))))))
+
+(deftest timeline-load-slo-events-repeatable-with-seed
+  (let [specs [{:account-id "slo-a1" :card-id "card-1"}
+               {:account-id "slo-a2" :card-id "card-2"}]
+        opts {:amount 100 :currency "BRL" :merchant-name "Shop"
+              :clear-lag-min 0.05 :clear-lag-max 0.40
+              :settle-lag-min 0.05 :settle-lag-max 0.40}
+        cycles-a (pub/plan-load-slo-cycles specs 2 (java.util.Random. 42) opts)
+        cycles-b (pub/plan-load-slo-cycles specs 2 (java.util.Random. 42) opts)
+        events-a (pub/timeline-load-slo-events cycles-a)
+        events-b (pub/timeline-load-slo-events cycles-b)]
+    (is (= (map (juxt :auth-at :clear-at :settle-at) cycles-a)
+           (map (juxt :auth-at :clear-at :settle-at) cycles-b)))
+    (is (= (map :kind events-a) (map :kind events-b)))
+    (is (= (map :t events-a) (map :t events-b)))))
+
+(deftest timeline-mixes-topics-and-keeps-per-cycle-order
+  (let [specs [{:account-id "slo-a1" :card-id "card-1"}
+               {:account-id "slo-a2" :card-id "card-2"}
+               {:account-id "slo-a3" :card-id "card-3"}]
+        cycles (pub/plan-load-slo-cycles specs 2 (java.util.Random. 7)
+                                         {:amount 100 :currency "BRL" :merchant-name "Shop"
+                                          :clear-lag-min 0.05 :clear-lag-max 0.40
+                                          :settle-lag-min 0.05 :settle-lag-max 0.40})
+        events (pub/timeline-load-slo-events cycles)
+        kinds (map :kind events)]
+    (is (= (* 3 2 3) (count events)))
+    (is (not= (concat (repeat 6 :auth) (repeat 6 :clear) (repeat 6 :settle))
+              kinds))
+    (doseq [c cycles]
+      (let [idx (fn [k]
+                  (->> events
+                       (keep-indexed (fn [i e]
+                                       (when (and (= k (:kind e))
+                                                  (= c (:cycle e)))
+                                         i)))
+                       first))]
+        (is (< (idx :auth) (idx :clear) (idx :settle)))))))
+
+(deftest publish-timeline-sends-one-record-per-event
+  (let [sent (atom [])
+        producer (proxy [java.lang.Object] []
+                   (flush [] nil))
+        specs [{:account-id "slo-a1" :card-id "card-1"}]
+        cycles (pub/plan-load-slo-cycles specs 1 (java.util.Random. 3)
+                                         {:amount 50 :currency "BRL" :merchant-name "Shop"
+                                          :clear-lag-min 0.05 :clear-lag-max 0.40
+                                          :settle-lag-min 0.05 :settle-lag-max 0.40})
+        events (pub/timeline-load-slo-events cycles)]
+    (with-redefs [pub/publish-auth! (fn [_p _t msg]
+                                      (swap! sent conj [:auth (:auth-id msg) (:account-id msg)]))
+                  pub/publish-clear! (fn [_p msg]
+                                       (swap! sent conj [:clear (:clear-id msg) (:account-id msg)]))
+                  pub/publish-settle! (fn [_p msg]
+                                        (swap! sent conj [:settle (:settlement-id msg) (:account-id msg)]))
+                  pub/flush-producer! (fn [_] nil)]
+      (pub/publish-load-slo-timeline! producer events nil)
+      (is (= 3 (count @sent)))
+      (is (= [:auth :clear :settle] (map first (sort-by (fn [[k]] ({:auth 0 :clear 1 :settle 2} k)) @sent))))
+      (is (every? #(= "slo-a1" (nth % 2)) @sent)))))
+
+(deftest publish-timeline-send-order-matches-events
+  (let [sent (atom [])
+        producer (proxy [java.lang.Object] []
+                   (flush [] nil))
+        specs [{:account-id "slo-a1" :card-id "card-1"}
+               {:account-id "slo-a2" :card-id "card-2"}]
+        cycles (pub/plan-load-slo-cycles specs 1 (java.util.Random. 1)
+                                         {:amount 100 :currency "BRL" :merchant-name "Shop"
+                                          :clear-lag-min 0.05 :clear-lag-max 0.40
+                                          :settle-lag-min 0.05 :settle-lag-max 0.40})
+        events (pub/timeline-load-slo-events cycles)]
+    (with-redefs [pub/publish-auth! (fn [_ _ msg]
+                                      (swap! sent conj {:topic pub/topic :kind :auth :id (:account-id msg)}))
+                  pub/publish-clear! (fn [_ msg]
+                                       (swap! sent conj {:topic pub/topic-clear :kind :clear :id (:account-id msg)}))
+                  pub/publish-settle! (fn [_ msg]
+                                        (swap! sent conj {:topic pub/topic-settle :kind :settle :id (:account-id msg)}))
+                  pub/flush-producer! (fn [_] nil)]
+      (pub/publish-load-slo-timeline! producer events nil)
+      (is (= 6 (count @sent)))
+      (is (= (map :kind events) (map :kind @sent)))
+      (is (every? #(contains? #{"slo-a1" "slo-a2"} (:id %)) @sent)))))
+
 (deftest post-seed-does-not-spawn-node
   (let [calls (atom [])]
     (with-redefs [ledger.simulator.core-client/seed!
