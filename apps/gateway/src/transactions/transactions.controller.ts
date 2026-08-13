@@ -3,6 +3,7 @@ import { Claims } from '../auth/claims';
 import { CurrentClaims } from '../auth/current-claims.decorator';
 import { AuthzService } from '../authz/authz.service';
 import { LedgerClientService } from '../ledger-client/ledger-client.service';
+import { grpcRepeated } from '../common/grpc-repeated';
 import { mapTransaction } from '../ledger-client/response-mappers';
 
 @Controller('v1/transactions')
@@ -28,7 +29,7 @@ export class TransactionsController {
       limit: limit ? Number.parseInt(limit, 10) : undefined,
       offset: offset ? Number.parseInt(offset, 10) : undefined,
     });
-    return { transactions: response.transactions.map(mapTransaction) };
+    return { transactions: grpcRepeated(response.transactions).map(mapTransaction) };
   }
 
   @Get(':authId')

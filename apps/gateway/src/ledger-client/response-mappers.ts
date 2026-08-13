@@ -1,3 +1,5 @@
+import { grpcRepeated } from '../common/grpc-repeated';
+
 type Json = Record<string, unknown>;
 
 const present = (v: string | undefined | null): v is string => v != null && v !== '';
@@ -63,7 +65,7 @@ export function mapTransaction(t: {
     auth_id: t.authId,
     status: t.status,
     amount: t.amount,
-    timeline: t.timeline.map(mapTimelineEntry),
+    timeline: grpcRepeated(t.timeline).map(mapTimelineEntry),
   };
   if (present(t.clearId)) out.clear_id = t.clearId;
   if (present(t.settlementId)) out.settlement_id = t.settlementId;
@@ -96,7 +98,7 @@ export function mapStatement(s: {
     statement_id: s.statementId,
     account_id: s.accountId,
     status: s.status,
-    lines: s.lines.map(mapStatementLine),
+    lines: grpcRepeated(s.lines).map(mapStatementLine),
     total_due: s.totalDue,
   };
 }

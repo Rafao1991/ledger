@@ -7,6 +7,7 @@ import { IdempotencyKey } from '../common/idempotency-key.decorator';
 import { requireIdempotencyKey } from '../common/idempotency';
 import { respondWithOutcome } from '../common/respond-with-outcome';
 import { LedgerClientService, scopedEventId } from '../ledger-client/ledger-client.service';
+import { grpcRepeated } from '../common/grpc-repeated';
 import { mapDispute, mapDisputeOutcome } from '../ledger-client/response-mappers';
 
 interface OpenDisputeBody {
@@ -25,7 +26,7 @@ export class DisputesController {
   async listDisputes(@CurrentClaims() claims: Claims, @Query('account_id') queryAccountId?: string) {
     const accountId = this.authz.resolveAccountId(claims, queryAccountId);
     const response = await this.ledgerClient.listDisputes(accountId);
-    return { disputes: response.disputes.map(mapDispute) };
+    return { disputes: grpcRepeated(response.disputes).map(mapDispute) };
   }
 
   @Get(':disputeId')

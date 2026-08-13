@@ -17,4 +17,11 @@ describe('StatementsController', () => {
     expect(result.statements).toHaveLength(1);
     expect(result.statements[0].statement_id).toBe('s1');
   });
+
+  it('returns an empty array when gRPC omits the repeated statements field', async () => {
+    const ledgerClient = { listStatements: jest.fn().mockResolvedValue({}) };
+    const controller = new StatementsController(new AuthzService(), ledgerClient as unknown as LedgerClientService);
+    const result = await controller.listStatements(claims, undefined);
+    expect(result.statements).toEqual([]);
+  });
 });
