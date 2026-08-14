@@ -1,3 +1,4 @@
+import { Metadata } from '@grpc/grpc-js';
 import { BadRequestException, HttpException, Inject, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { ClientGrpc } from '@nestjs/microservices';
 import { firstValueFrom, Observable, timeout, TimeoutError } from 'rxjs';
@@ -35,9 +36,10 @@ const GRPC_STATUS_NOT_FOUND = 5;
 const GRPC_STATUS_UNAVAILABLE = 14;
 const GRPC_DEADLINE_MS = 5000;
 
+type RpcOptions = { deadline: number };
 type LedgerCoreRpc = {
   [K in keyof LedgerCoreClient]: LedgerCoreClient[K] extends (request: infer R) => Observable<infer Res>
-    ? (request: R, metadata?: unknown, options?: { deadline: number }) => Observable<Res>
+    ? (request: R, metadata: Metadata, options: RpcOptions) => Observable<Res>
     : LedgerCoreClient[K];
 };
 
@@ -55,8 +57,13 @@ export class LedgerClientService implements OnModuleInit {
     return this.ledgerCore as LedgerCoreRpc;
   }
 
-  private rpcOptions(): { deadline: number } {
+  private rpcOptions(): RpcOptions {
     return { deadline: Date.now() + GRPC_DEADLINE_MS };
+  }
+
+  /** grpc-js rejects `undefined` metadata when deadline options are also passed. */
+  private unary<T>(invoke: (metadata: Metadata, options: RpcOptions) => Observable<T>): Promise<T> {
+    return this.call(invoke(new Metadata(), this.rpcOptions()));
   }
 
   private async call<T>(observable$: Observable<T>): Promise<T> {
@@ -82,26 +89,26 @@ export class LedgerClientService implements OnModuleInit {
   }
 
   getCustomer(customerId: string): Promise<GetCustomerResponse> {
-    return this.call(this.core.getCustomer({ customerId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.getCustomer({ customerId }, metadata, options));
   }
 
   getAccount(accountId: string): Promise<GetAccountResponse> {
-    return this.call(this.core.getAccount({ accountId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.getAccount({ accountId }, metadata, options));
   }
 
   listCards(accountId: string): Promise<ListCardsResponse> {
-    return this.call(this.core.listCards({ accountId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.listCards({ accountId }, metadata, options));
   }
 
   getCard(accountId: string, cardId: string): Promise<GetCardResponse> {
-    return this.call(this.core.getCard({ accountId, cardId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.getCard({ accountId, cardId }, metadata, options));
   }
 
   listTransactions(
     accountId: string,
     opts: { cardId?: string; status?: string; limit?: number; offset?: number },
   ): Promise<ListTransactionsResponse> {
-    return this.call(
+    return this.unary((metadata, options) =>
       this.core.listTransactions(
         {
           accountId,
@@ -110,49 +117,53 @@ export class LedgerClientService implements OnModuleInit {
           limit: opts.limit ?? 0,
           offset: opts.offset ?? 0,
         },
-        undefined,
-        this.rpcOptions(),
+        metadata,
+        options,
       ),
     );
   }
 
   getTransaction(accountId: string, authId: string): Promise<GetTransactionResponse> {
-    return this.call(this.core.getTransaction({ accountId, authId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.getTransaction({ accountId, authId }, metadata, options));
   }
 
   listStatements(accountId: string): Promise<ListStatementsResponse> {
-    return this.call(this.core.listStatements({ accountId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.listStatements({ accountId }, metadata, options));
   }
 
   getStatement(accountId: string, statementId: string): Promise<GetStatementResponse> {
-    return this.call(this.core.getStatement({ accountId, statementId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.getStatement({ accountId, statementId }, metadata, options));
   }
 
   listDisputes(accountId: string): Promise<ListDisputesResponse> {
-    return this.call(this.core.listDisputes({ accountId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.listDisputes({ accountId }, metadata, options));
   }
 
   getDispute(accountId: string, disputeId: string): Promise<GetDisputeResponse> {
-    return this.call(this.core.getDispute({ accountId, disputeId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.getDispute({ accountId, disputeId }, metadata, options));
   }
 
   recordPayment(eventId: string, accountId: string, cardId: string, amount: number, currency = 'BRL'): Promise<RecordPaymentResponse> {
-    return this.call(this.core.recordPayment({ eventId, accountId, cardId, amount, currency }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) =>
+      this.core.recordPayment({ eventId, accountId, cardId, amount, currency }, metadata, options),
+    );
   }
 
   openDispute(eventId: string, accountId: string, cardId: string, clearId: string): Promise<OpenDisputeResponse> {
-    return this.call(this.core.openDispute({ eventId, accountId, cardId, clearId, disputeId: '' }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) =>
+      this.core.openDispute({ eventId, accountId, cardId, clearId, disputeId: '' }, metadata, options),
+    );
   }
 
   startDisputeReview(eventId: string, accountId: string, disputeId: string): Promise<DisputeActionResponse> {
-    return this.call(this.core.startDisputeReview({ eventId, accountId, disputeId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.startDisputeReview({ eventId, accountId, disputeId }, metadata, options));
   }
 
   acceptDispute(eventId: string, accountId: string, disputeId: string): Promise<DisputeActionResponse> {
-    return this.call(this.core.acceptDispute({ eventId, accountId, disputeId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.acceptDispute({ eventId, accountId, disputeId }, metadata, options));
   }
 
   rejectDispute(eventId: string, accountId: string, disputeId: string): Promise<DisputeActionResponse> {
-    return this.call(this.core.rejectDispute({ eventId, accountId, disputeId }, undefined, this.rpcOptions()));
+    return this.unary((metadata, options) => this.core.rejectDispute({ eventId, accountId, disputeId }, metadata, options));
   }
 }

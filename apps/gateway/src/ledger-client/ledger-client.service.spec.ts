@@ -1,3 +1,4 @@
+import { Metadata } from '@grpc/grpc-js';
 import { HttpException, NotFoundException } from '@nestjs/common';
 import { ClientGrpc } from '@nestjs/microservices';
 import { of, throwError, TimeoutError } from 'rxjs';
@@ -30,6 +31,17 @@ describe('LedgerClientService', () => {
   it('resolves a successful gRPC call', async () => {
     const service = serviceWith({ getAccount: jest.fn().mockReturnValue(of({ accountId: 'a1' })) });
     await expect(service.getAccount('a1')).resolves.toEqual({ accountId: 'a1' });
+  });
+
+  it('passes Metadata not undefined when setting a deadline', async () => {
+    const getAccount = jest.fn().mockReturnValue(of({ accountId: 'a1' }));
+    const service = serviceWith({ getAccount });
+    await service.getAccount('a1');
+    expect(getAccount).toHaveBeenCalledWith(
+      { accountId: 'a1' },
+      expect.any(Metadata),
+      expect.objectContaining({ deadline: expect.any(Number) }),
+    );
   });
 
   it('maps NOT_FOUND to a NotFoundException', async () => {
