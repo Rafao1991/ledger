@@ -2,8 +2,8 @@
   "envelope": {
     "host": "MacBook Pro M4",
     "docker": {
-      "vcpu": 4,
-      "ramGiB": 16
+      "vcpu": 4.0,
+      "ramGiB": 16.0
     }
   },
   "simulator": {
@@ -15,46 +15,46 @@
     "seed": {
       "ok": 10000,
       "fail": 0,
-      "wallMs": 33356.023084,
-      "p50Ms": 2.6975,
-      "p95Ms": 6.702,
-      "p99Ms": 10.04725,
-      "accountsPerSec": 299.79593115213834
+      "wallMs": 12447.145083,
+      "p50Ms": 6.577375,
+      "p95Ms": 19.158292,
+      "p99Ms": 30.164041,
+      "accountsPerSec": 803.3970788737532
     },
     "publish": {
-      "wallMs": 43831.744583,
+      "wallMs": 37712.33175,
       "authCount": 1000000,
       "clearCount": 1000000,
       "settleCount": 1000000
     }
   },
   "resources": {
-    "baselineRssMiB": 2281.8399999999997,
-    "peakRssMiB": 14493.064
+    "baselineRssMiB": 1978.03,
+    "peakRssMiB": 14388.108
   },
   "gatewayProbes": {
-    "ok": 1388,
-    "total": 1388,
+    "ok": 1521,
+    "total": 1521,
     "availability": 1.0
   },
   "prometheus": {
-    "lag_sum": 0.0,
-    "seed_p50_s": 0.0013676248747093328,
-    "seed_p95_s": 0.002758165322580639,
-    "seed_p99_s": 0.004711310483870968,
-    "apply_auth_p50_s": 0.004253464323592944,
-    "apply_auth_p95_s": 0.020331552065188507,
-    "apply_auth_p99_s": 0.04181829449677732,
-    "gateway_read_p95_s": 0.09031746031746041,
-    "outbox_p95_s": 4.834468664850136,
-    "worker_process_rate": 173.1978441500112
+    "lag_sum": 517563.0,
+    "seed_p50_s": null,
+    "seed_p95_s": null,
+    "seed_p99_s": null,
+    "apply_auth_p50_s": 0.005266623481451838,
+    "apply_auth_p95_s": 0.02435654835300335,
+    "apply_auth_p99_s": 0.07892173332060735,
+    "gateway_read_p95_s": 0.1896141483664581,
+    "outbox_p95_s": 4.866768292682926,
+    "worker_process_rate": 97.33230878271456
   },
   "slo": {
     "seed_success": true,
-    "seed_p95_lt_200ms": true,
+    "seed_p95_lt_200ms": false,
     "gateway_availability_ge_99_5": true,
     "gateway_read_p95_lt_300ms": true,
     "apply_auth_p95_lt_100ms": true,
-    "lag_zero": true
+    "lag_zero": false
   }
 }
