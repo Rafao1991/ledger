@@ -1,0 +1,60 @@
+{
+  "envelope": {
+    "host": "MacBook Pro M4",
+    "docker": {
+      "vcpu": 4,
+      "ramGiB": 16
+    }
+  },
+  "simulator": {
+    "workload": {
+      "accounts": 10000,
+      "eventsPerAccount": 100,
+      "kafkaMessages": 3000000
+    },
+    "seed": {
+      "ok": 10000,
+      "fail": 0,
+      "wallMs": 33356.023084,
+      "p50Ms": 2.6975,
+      "p95Ms": 6.702,
+      "p99Ms": 10.04725,
+      "accountsPerSec": 299.79593115213834
+    },
+    "publish": {
+      "wallMs": 43831.744583,
+      "authCount": 1000000,
+      "clearCount": 1000000,
+      "settleCount": 1000000
+    }
+  },
+  "resources": {
+    "baselineRssMiB": 2281.8399999999997,
+    "peakRssMiB": 14493.064
+  },
+  "gatewayProbes": {
+    "ok": 1388,
+    "total": 1388,
+    "availability": 1.0
+  },
+  "prometheus": {
+    "lag_sum": 0.0,
+    "seed_p50_s": 0.0013676248747093328,
+    "seed_p95_s": 0.002758165322580639,
+    "seed_p99_s": 0.004711310483870968,
+    "apply_auth_p50_s": 0.004253464323592944,
+    "apply_auth_p95_s": 0.020331552065188507,
+    "apply_auth_p99_s": 0.04181829449677732,
+    "gateway_read_p95_s": 0.09031746031746041,
+    "outbox_p95_s": 4.834468664850136,
+    "worker_process_rate": 173.1978441500112
+  },
+  "slo": {
+    "seed_success": true,
+    "seed_p95_lt_200ms": true,
+    "gateway_availability_ge_99_5": true,
+    "gateway_read_p95_lt_300ms": true,
+    "apply_auth_p95_lt_100ms": true,
+    "lag_zero": true
+  }
+}

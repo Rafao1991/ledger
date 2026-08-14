@@ -366,7 +366,7 @@ Look for services `ledger-core`, `ledger-gateway`, and ideally `ledger-outbox` a
 
 See PromQL examples in the [main README](../README.md#7-telemetry--load) (`ledger_core_apply_duration_seconds`, `ledger_gateway_requests_total`, etc.).
 
-**Warning:** `make compose-down` tears down the **entire** compose project (including Datomic and Kafka volumes). Kafka logs use the `kafka-data` volume (`log.dirs=/var/lib/kafka/data`, 12h retention).
+**Warning:** `make compose-down` tears down the **entire** compose project (including Datomic and Kafka volumes). Kafka logs use the `kafka-data` volume (`log.dirs=/var/lib/kafka/data`, 12h retention). A 1M-cycle run grows Datomic H2 (~22 GiB) on the Docker VM disk (~32 GiB).
 
 **What you learn:** honest local SLOs; scale narrative is partition by `accountId`, not “bigger Datomic on a dev machine”.
 

@@ -312,7 +312,7 @@ make compose-up
 
 Then open Jaeger (<http://localhost:16686>) and Prometheus (<http://localhost:9090>).
 
-**Caution:** `make compose-down` runs `docker compose down -v` and tears down the **whole** compose project (including Datomic and Kafka volumes). Kafka logs live on `kafka-data` (`log.dirs=/var/lib/kafka/data`, 12h retention) so a large `load-slo` burst does not fill the container `/tmp` layer.
+**Caution:** `make compose-down` runs `docker compose down -v` and tears down the **whole** compose project (including Datomic and Kafka volumes). Kafka logs live on `kafka-data` (`log.dirs=/var/lib/kafka/data`, 12h retention) so a large `load-slo` burst does not fill the container `/tmp` layer. A 1M-cycle run still grows Datomic H2 (`datomic.mv.db` ~22 GiB) on the Docker VM disk (~32 GiB) — that store, not Kafka, is the disk limiter.
 
 Load knobs:
 

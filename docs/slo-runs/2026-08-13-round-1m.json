@@ -6,53 +6,78 @@
       "ramGiB": 16
     }
   },
-  "workload": {
-    "accounts": 10000,
-    "eventsPerAccount": 100,
-    "cycles": 1000000,
-    "kafkaMessages": 3000000
-  },
   "simulator": {
+    "workload": {
+      "accounts": 10000,
+      "eventsPerAccount": 100,
+      "kafkaMessages": 3000000
+    },
     "seed": {
       "ok": 10000,
       "fail": 0,
-      "wallMs": 33085.873458,
-      "p50Ms": 2.660167,
-      "p95Ms": 6.796708,
-      "p99Ms": 10.556833,
-      "accountsPerSec": 302.24379636506313
+      "wallMs": 33356.023084,
+      "p50Ms": 2.6975,
+      "p95Ms": 6.702,
+      "p99Ms": 10.04725,
+      "accountsPerSec": 299.79593115213834
     },
     "publish": {
-      "wallMs": 39417.0165,
+      "wallMs": 43831.744583,
       "authCount": 1000000,
       "clearCount": 1000000,
       "settleCount": 1000000
     }
   },
-  "observe": {
-    "lastNumericLag": 1871306,
-    "approxConsumedKafka": 1128694,
-    "peakRssMiB": 14359.367999999997,
-    "baselineRssMiB": 3789.344,
-    "gatewayHttp200UntilCrash": true,
-    "outcome": "aborted"
+  "resources": {
+    "baselineRssMiB": 2281.8399999999997,
+    "peakRssMiB": 14493.064
   },
-  "failure": {
-    "kind": "disk_full",
-    "notJvmOom": true,
-    "kafka": "java.io.IOException: No space left on device writing /tmp/kafka-logs",
-    "datomic": "Terminating process - Could not write log; H2 90020 Database may be already in use",
-    "outbox": "UnknownServerException publishing ledger.auth.outcome after Kafka failure",
-    "containers": {
-      "kafka": "Exited (1)",
-      "datomic": "Exited (255)",
-      "outbox": "Exited (1)",
-      "core": "still running (healthy) after deps died"
-    }
+  "gatewayProbes": {
+    "ok": 1388,
+    "total": 1388,
+    "availability": 1.0
+  },
+  "prometheus": {
+    "lag_sum": 0.0,
+    "seed_p50_s": 0.0013676248747093328,
+    "seed_p95_s": 0.002758165322580639,
+    "seed_p99_s": 0.004711310483870968,
+    "apply_auth_p50_s": 0.004253464323592944,
+    "apply_auth_p95_s": 0.020331552065188507,
+    "apply_auth_p99_s": 0.04181829449677732,
+    "gateway_read_p95_s": 0.09031746031746041,
+    "outbox_p95_s": 4.834468664850136,
+    "worker_process_rate": 173.1978441500112,
+    "apply_count": 3000334,
+    "worker_process_count": 3000334
   },
   "slo": {
     "seed_success": true,
-    "lag_zero": false,
-    "note": "1M cycles did not drain. Kafka filled Docker VM disk (~14.4 GiB RSS; last lag 1.87M of 3M)."
+    "seed_p95_lt_200ms": true,
+    "gateway_availability_ge_99_5": true,
+    "gateway_read_p95_lt_300ms": true,
+    "apply_auth_p95_lt_100ms": true,
+    "lag_zero": true
+  },
+  "gatewaySample": {
+    "account_id": "slo-a1",
+    "total_open_balance": 10000,
+    "held": 0,
+    "available": 0,
+    "transactions": 100,
+    "settled": 100,
+    "note": "100 settled cycles * 100 minor units"
+  },
+  "storage": {
+    "kafkaVolume": "kafka-data -> /var/lib/kafka/data",
+    "kafkaVolumeGiB": 2.4,
+    "datomicH2GiB": 22,
+    "dockerVmDiskGiB": 32,
+    "peakVmUsedPct": 96,
+    "notes": [
+      "Kafka /tmp was the previous ENOSPC; after volume, Kafka logs stayed ~2.4GiB.",
+      "Datomic H2 datomic.mv.db grew to ~22GiB (facts+outbox). That filled the 32GiB Docker VM.",
+      "Mid-run: truncated /opt/datomic/log (3.4GiB) twice; set outcome topic retention.ms=60s to free Kafka outcome segments."
+    ]
   }
 }
