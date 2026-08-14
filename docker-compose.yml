@@ -1,3 +1,5 @@
+# Local demo stack — not production. Single-node Kafka, Datomic dev storage, HS256 demo JWTs.
+# See README.md § Scope.
 services:
   kafka:
     image: apache/kafka:4.3.0
@@ -166,15 +168,15 @@ volumes:
   datomic-data:
   kafka-data:
 
-# Optional IdP (not required for Plan 03 — HS256 demo tokens are enough).
-# Start with: docker compose --profile oauth up -d
-#
-#  keycloak:
-#    profiles: [oauth]
-#    image: quay.io/keycloak/keycloak:26.0
-#    command: start-dev
-#    ports:
-#      - "8081:8080"
-#    environment:
-#      KEYCLOAK_ADMIN: admin
-#      KEYCLOAK_ADMIN_PASSWORD: admin
+    # Optional IdP (not required for Plan 03 — HS256 demo tokens are enough).
+    # Start with: docker compose --profile oauth up -d
+    #
+    #  keycloak:
+    #    profiles: [oauth]
+    #    image: quay.io/keycloak/keycloak:26.0
+    #    command: start-dev
+    #    ports:
+    #      - "8081:8080"
+    #    environment:
+    #      KEYCLOAK_ADMIN: admin
+    #      KEYCLOAK_ADMIN_PASSWORD: admin

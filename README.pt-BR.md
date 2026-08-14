@@ -2,23 +2,37 @@
 
 [English](README.md) · **Português** · [Guia de aprendizado (detalhado)](docs/learning-guide.pt-BR.md)
 
-Simulação de portfólio de um **ledger de banco emissor de cartão de crédito**: authorize → clear → settle (ou expire), faturas, pagamentos, disputas e uma API JWT de leitura/escrita — com caminhos assíncronos no Kafka, Core como único escritor e export OpenTelemetry para Jaeger + Prometheus.
+**Demo de portfólio** de um **ledger de banco emissor de cartão de crédito** — não é um sistema pronto para produção. Authorize → clear → settle (ou expire), faturas, pagamentos, disputas e uma API JWT de leitura/escrita, com caminhos assíncronos no Kafka, Core como único escritor e export OpenTelemetry para Jaeger + Prometheus. Feito para rodar no laptop e mostrar como o domínio *pensa*, não para receber dinheiro real nem clientes reais.
 
 ## Por que este projeto existe
 
-Este projeto nasceu enquanto eu me preparava para um **processo seletivo do Nubank**. Nesse caminho descobri que o stack do Nubank gira em torno de **Clojure + Datomic** — isso me motivou a estudar os dois a fundo. Decidi então colocar no portfólio um **ledger de cartão de crédito (emissor)** inspirado nesse universo (apply orientado a eventos, fatos imutáveis, corretude sob retentativa), sem pretender ser um clone interno do Nubank.
+Este projeto nasceu enquanto eu me preparava para um **processo seletivo do Nubank**. Nesse caminho descobri que o stack do Nubank gira em torno de **Clojure + Datomic** — isso me motivou a estudar os dois a fundo. Decidi então colocar no **portfólio / aprendizado** um **ledger de cartão de crédito (emissor)** inspirado nesse universo (apply orientado a eventos, fatos imutáveis, corretude sob retentativa), sem pretender ser um clone interno do Nubank e **sem** pretender entregar um banco.
 
-Bancos emissores de cartão precisam de um ledger **correto** sob concorrência, retentativas e escala. Este repositório é um **sistema de portfólio / aprendizado** que deixa esses cuidados visíveis num stack que cabe no laptop:
+Bancos emissores de cartão precisam de um ledger **correto** sob concorrência, retentativas e escala. Este repositório deixa esses cuidados **visíveis** num stack que cabe no laptop. A barra é **corretude de domínio que dá para inspecionar**, não endurecimento de produção.
 
 1. **Corretude primeiro** — fórmulas de saldo, apply idempotente por `eventId`, serialização por conta (sem “gastar duas vezes” no replay).
-2. **Formato realista** — eventos de rede assíncronos no Kafka; API síncrona de cliente/ops no Gateway; Core como único escritor no fact store.
+2. **Demo no formato de emissor** — eventos de rede assíncronos no Kafka; API síncrona de cliente/ops no Gateway; Core como único escritor no fact store.
 3. **Demo observável** — traces e métricas sob uma carga local nomeada (sem fingir “150M de clientes numa máquina só”).
 
-**Não** é um banco de produção. Valores são inteiros em unidades menores (ex.: `100` = R$ 1,00 se a moeda for BRL). A stack demo usa storage Datomic dev dentro do Docker (`datomic:dev://datomic:4334/ledger`).
+## Escopo: demo / portfólio, não pronto para produção
+
+**Objetivo:** mostrar ideias de ledger de emissor (fórmulas, apply idempotente, serialização por conta, async vs sync, observabilidade local) num stack que você sobe com `make compose-up` no laptop.
+
+**Não é o objetivo:** um banco pronto para produção, um clone do Nubank, uma reivindicação de capacidade, nem algo em que se colocaria dinheiro real ou clientes reais.
+
+Este repositório é uma demo de propósito:
+
+- Uma JVM de Core, Docker Compose, storage Datomic **dev** (`datomic:dev://datomic:4334/ledger`), JWTs HS256 com `dev-secret`
+- Valores são inteiros em unidades menores (ex.: `100` = R$ 1,00 se a moeda for BRL)
+- Números de carga são medições de **envelope local** (run nomeada no notebook), não SLAs nem capacidade de frota
+- A história de ~150M de clientes mais abaixo é um **exercício de design de partição**, não algo que este stack executa
+- Fora de escopo de propósito: HA, transactor em cluster, TLS, rotação de segredos, PCI, multi-região, runbooks de ops, auth de produção
+
+Trate como peça de portfólio / aprendizado. Se uma seção parecer “de banco”, leia como **formato do problema**, não como promessa de produção.
 
 ## O que faz (em um parágrafo)
 
-Você faz seed de cliente/conta/cartão com limite. O **Simulator** (ou scripts) faz seed via gRPC e publica eventos de ciclo de vida no **Kafka**. O **Core** (JVM única) serve gRPC e roda um consumer Kafka in-process que chama `ledger.core.service` diretamente, gravando fatos e atualizando projeções (`held`, `openBalance`, `available`). O **Gateway** expõe HTTP autenticado para leituras (conta, cartões, transações, faturas, disputas) e algumas escritas síncronas (pagamentos, fluxo de disputa). O **fechamento de fatura** continua assíncrono (Kafka → consumer in-process no Core). Com `make compose-up`, Core, Outbox e Gateway exportam OTLP para um Collector → Jaeger + Prometheus.
+Nesta **demo**, você faz seed de cliente/conta/cartão com limite. O **Simulator** (ou scripts) faz seed via gRPC e publica eventos de ciclo de vida no **Kafka**. O **Core** (JVM única) serve gRPC e roda um consumer Kafka in-process que chama `ledger.core.service` diretamente, gravando fatos e atualizando projeções (`held`, `openBalance`, `available`). O **Gateway** expõe HTTP autenticado para leituras (conta, cartões, transações, faturas, disputas) e algumas escritas síncronas (pagamentos, fluxo de disputa). O **fechamento de fatura** continua assíncrono (Kafka → consumer in-process no Core). Com `make compose-up`, Core, Outbox e Gateway exportam OTLP para um Collector → Jaeger + Prometheus.
 
 ## Arquitetura
 
@@ -46,7 +60,7 @@ Você faz seed de cliente/conta/cartão com limite. O **Simulator** (ou scripts)
 | Componente | Papel | Porta padrão |
 | ---------- | ----- | ------------ |
 | **Core** | Único escritor + consumer Kafka in-process: seed, apply auth/clear/settle/expire, pagamentos, disputas, faturas | `50052` (gRPC) |
-| **Gateway** | API pública JWT (leituras + pagamentos/disputas). Sem rotas de auth/clear/settle/close | `8080` |
+| **Gateway** | API JWT de demo (leituras + pagamentos/disputas). Sem rotas de auth/clear/settle/close | `8080` |
 | **Simulator** | Seed + tráfego demo (`MODE=full`, `expire`, `statement-close`, `load-slo`, …) | — |
 | **Kafka** | Tópicos auth / clear / settle / expire / statement-close | `9092` |
 
@@ -216,9 +230,9 @@ make run-sim
 `MODE=expire`: auth → expire (held volta a 0).  
 `MODE=statement-close`: publica fechamento (prefira `SKIP_SEED=true` se já houver saldos — seed de um `account-id` existente falha com gRPC `ALREADY_EXISTS`). Repetir `load-slo` / `measure-slo` em volume Datomic persistente exige `make compose-down` (volumes) ou novos account ids.
 
-### 5. Gateway (API pública)
+### 5. Gateway (API de demo)
 
-Superfície pública com JWT. **Sem** `/v1/seed` ou `/v1/apply-*` públicos. Escritas síncronas: pagamentos + disputas. Fechamento de fatura **não** é rota pública (só assíncrono).
+Superfície JWT de demo — não é API de produção. **Sem** `/v1/seed` ou `/v1/apply-*`. Escritas síncronas: pagamentos + disputas. Fechamento de fatura **não** é rota pública (só assíncrono).
 
 O Gateway roda em Docker com `make compose-up` e escuta em `localhost:8080`.
 
@@ -333,9 +347,9 @@ Controles de carga:
 
 Exemplo mais pesado: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh`
 
-#### SLOs de demo (alvos locais honestos)
+#### SLOs de demo (alvos locais honestos — não pronto para produção)
 
-Não é SLA de banco de produção. Os números valem só no `MODE=load-slo` local neste envelope com OTel Docker-only.
+São **alvos de aprendizado no laptop**, não um programa de SLO/SLA de produção e não uma reivindicação de que o stack está pronto para prod. Os números valem só no `MODE=load-slo` local neste envelope com OTel Docker-only.
 
 **Envelope:** MacBook Pro M4 (24 GiB host); Docker Desktop **4 vCPU / 16 GiB**.
 **Carga nomeada:** `ACCOUNTS=10000 EVENTS_PER_ACCOUNT=50` (~1,5M mensagens Kafka: auth+clear+settle).
@@ -404,14 +418,14 @@ histogram_quantile(0.95, sum(rate(ledger_worker_process_duration_seconds_bucket[
 sum(ledger_consumer_lag)
 ```
 
-#### Narrativa de escala (~150M clientes)
+#### Exercício de escala (~150M clientes — não este stack)
 
-Um laptop não hospeda 150M de contas. A história é **design de partição**:
+Um laptop não hospeda 150M de contas, e **esta demo não tenta**. A seção é um **exercício de design** (como se pensaria o sharding), não um roadmap e não algo que o Compose implementa:
 
 - **Shard key = `accountId`** — cartões pertencem à conta; writes do hot path serializam por conta.
-- **Ingest local** — 4 partições Kafka e 4 workers in-process; produce key `accountId` roteia via `hash(accountId)`.
-- **Escala horizontal** — mais partições Kafka e instâncias de Core keyed por `hash(accountId)`; cada partição dona de um conjunto disjunto de contas.
-- **`N` local** (ex.: 1k–10k via `MODE=load-slo`) valida **corretude e formato de latência**, não capacidade. Throughput em 150M vem de contagem de partições + frota — não de um Datomic single-node maior no notebook.
+- **O que esta demo roda** — 4 partições Kafka e 4 workers in-process; produce key `accountId` roteia via `hash(accountId)`.
+- **O que uma frota real acrescentaria** (não implementado aqui) — mais partições Kafka e instâncias de Core keyed por `hash(accountId)`; cada partição dona de um conjunto disjunto de contas.
+- **`N` local** (ex.: 1k–10k via `MODE=load-slo`) valida **corretude e formato de latência**, não capacidade. Throughput em 150M viria de contagem de partições + frota — não de um Datomic single-node maior no notebook.
 
 ---
 

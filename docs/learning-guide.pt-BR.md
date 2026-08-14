@@ -4,6 +4,8 @@
 
 Este guia complementa o [README principal](../README.pt-BR.md) com explicações passo a passo: quando usar HTTP vs gRPC, como ajustar carga de testes e um roteiro detalhado para explorar o projeto do zero.
 
+> **Escopo:** isto é uma **demo de portfólio**, não um emissor pronto para produção. O roteiro serve para aprender o domínio e o stack no laptop — não para implantar um banco. Ver [README → Escopo](../README.pt-BR.md#escopo-demo--portfólio-não-pronto-para-produção).
+
 Cada passo prova **uma coisa só**. Só avance quando o passo anterior “passar no olho”.
 
 ---
@@ -16,7 +18,7 @@ Cada passo prova **uma coisa só**. Só avance quando o passo anterior “passar
 
 | Caminho | Protocolo | Por quê |
 | -------- | --------- | ------- |
-| Cliente/Ops → **Gateway** (`:8080`) | **HTTP REST + JWT** | API pública (leituras, pagamentos, disputas) |
+| Cliente/Ops → **Gateway** (`:8080`) | **HTTP REST + JWT** | API de demo (leituras, pagamentos, disputas) |
 | **Gateway** → **Core** (`:50052`) | **gRPC** | NestJS `ClientGrpc` + stubs `ts-proto` |
 | **Simulator** / scripts → **Core** (seed) | **gRPC** | `LEDGER_CORE_GRPC_URL` / `scripts/core-grpc.mjs` |
 | Simulator → **Kafka** | mensagens Kafka (JSON) | auth / clear / settle / expire / statement-close |
@@ -120,7 +122,7 @@ O publisher:
 - Padrão: `100 × 5 = 500` auths.
 - Exemplo pesado do README: `1000 × 5 = 5000` auths.
 - **Carga nomeada de SLO:** `10000 × 50` (~1,5M mensagens Kafka) — pesada; comece com os defaults antes de subir.
-- Faixa honesta no notebook: ~1k–10k contas (valida corretude e *shape* de latência, não capacidade de produção).
+- Faixa honesta no notebook: ~1k–10k contas (valida corretude e *shape* de latência, não capacidade de produção). Este caminho de carga é **medição de demo**, não teste de prontidão para prod.
 
 ```bash
 # Leve (sanity check)
@@ -337,13 +339,13 @@ Substitua `SEU_CLEAR_ID` por um ID de clear válido (obtido após um ciclo `full
 
 - Fechamento de fatura = caminho **assíncrono** (Kafka)
 - Pagamento/disputa = caminho **síncrono** (Gateway HTTP)
-- Idempotência na borda da API pública
+- Idempotência na borda da API de demo
 
 ---
 
 ### Passo 6 — Telemetria + carga
 
-**Objetivo:** ver traces e métricas sob carga nomeada — não fingir 150M de clientes num laptop.
+**Objetivo:** ver traces e métricas sob carga **demo** nomeada — não fingir 150M de clientes num laptop, e não um programa de SLO de produção.
 
 A telemetria já está rodando após `make compose-up`. Comece com a run de sanity nos defaults, depois use o script de medição nomeada:
 
@@ -376,7 +378,7 @@ Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#7-telemetri
 
 **Cuidado:** `make compose-down` derruba o projeto compose **inteiro** (incluindo volumes Datomic e Kafka). Logs do Kafka usam o volume `kafka-data` (`log.dirs=/var/lib/kafka/data`, retention 12h). Uma run de 1M ciclos cresce o H2 do Datomic (~22 GiB) no disco da VM Docker (~32 GiB).
 
-**O que você aprende:** SLOs locais honestos; a narrativa de escala é partição por `accountId`, não “Datomic maior no notebook”.
+**O que você aprende:** SLOs locais honestos de demo; a história de 150M é um **exercício** de partição por `accountId`, não uma reivindicação de que este stack está pronto para produção.
 
 ---
 
@@ -386,7 +388,7 @@ Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#7-telemetri
 1. make test           → cérebro puro do domínio
 2. compose-up + smoke  → escritor gRPC, idempotência
 3. compose-up + sim    → rede de cartão assíncrona (consumer in-process)
-4. Gateway + JWT       → API pública leitura/escrita síncrona
+4. Gateway + JWT       → API de demo leitura/escrita síncrona
 5. statement/pay/disp  → assíncrono vs síncrono no mesmo Core
 6. otel + measure-slo → observar sob N contas locais
 ```

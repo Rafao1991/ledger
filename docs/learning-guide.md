@@ -4,6 +4,8 @@
 
 This guide complements the [main README](../README.md) with step-by-step detail: when HTTP vs gRPC applies, how to tune load tests, and a hands-on path to explore the project from scratch.
 
+> **Scope:** this is a **portfolio demo**, not a production-ready issuer. The walkthrough is for learning the domain and the laptop stack — not for deploying a bank. See [README → Scope](../README.md#scope-demo--portfolio-not-production-ready).
+
 Each step proves **one thing**. Only move on when the current step clearly passes.
 
 ---
@@ -16,7 +18,7 @@ Each step proves **one thing**. Only move on when the current step clearly passe
 
 | Path | Protocol | Why |
 | ---- | -------- | --- |
-| Client/Ops → **Gateway** (`:8080`) | **HTTP REST + JWT** | Public API (reads, payments, disputes) |
+| Client/Ops → **Gateway** (`:8080`) | **HTTP REST + JWT** | Demo API (reads, payments, disputes) |
 | **Gateway** → **Core** (`:50052`) | **gRPC** | NestJS `ClientGrpc` + `ts-proto` stubs |
 | **Simulator** / scripts → **Core** (seed) | **gRPC** | `LEDGER_CORE_GRPC_URL` / `scripts/core-grpc.mjs` |
 | Simulator → **Kafka** | Kafka messages (JSON) | auth / clear / settle / expire / statement-close |
@@ -119,7 +121,7 @@ The publisher:
 - Default: `100 × 5 = 500` auths.
 - Heavier README example: `1000 × 5 = 5000` auths.
 - **Named SLO workload:** `10000 × 50` (~1.5M Kafka messages) — heavy; start with defaults before scaling up.
-- Honest laptop range: ~1k–10k accounts (validates correctness and latency *shape*, not production capacity).
+- Honest laptop range: ~1k–10k accounts (validates correctness and latency *shape*, not production capacity). This load path is a **demo measurement**, not a prod-readiness test.
 
 ```bash
 # Light (sanity check)
@@ -336,13 +338,13 @@ Replace `YOUR_CLEAR_ID` with a valid clear ID (from a `full` cycle or transactio
 
 - Statement close = **async** path (Kafka)
 - Payment/dispute = **sync** path (Gateway HTTP)
-- Idempotency at the public API edge
+- Idempotency at the demo API edge
 
 ---
 
 ### Step 6 — Telemetry + load
 
-**Goal:** see traces and metrics under named load — not pretend 150M customers on a laptop.
+**Goal:** see traces and metrics under named **demo** load — not pretend 150M customers on a laptop, and not a production SLO program.
 
 Telemetry is already running after `make compose-up`. Start with the default sanity run, then use the named measurement script:
 
@@ -375,7 +377,7 @@ See PromQL examples in the [main README](../README.md#7-telemetry--load) (`ledge
 
 **Warning:** `make compose-down` tears down the **entire** compose project (including Datomic and Kafka volumes). Kafka logs use the `kafka-data` volume (`log.dirs=/var/lib/kafka/data`, 12h retention). A 1M-cycle run grows Datomic H2 (~22 GiB) on the Docker VM disk (~32 GiB).
 
-**What you learn:** honest local SLOs; scale narrative is partition by `accountId`, not “bigger Datomic on a dev machine”.
+**What you learn:** honest local demo SLOs; the 150M story is a partition-by-`accountId` **thought-exercise**, not a claim this stack is production-ready.
 
 ---
 
@@ -385,7 +387,7 @@ See PromQL examples in the [main README](../README.md#7-telemetry--load) (`ledge
 1. make test           → pure domain brain
 2. compose-up + smoke  → gRPC writer, idempotency
 3. compose-up + sim    → async card network (in-proc consumer)
-4. Gateway + JWT       → public read/sync-write API
+4. Gateway + JWT       → demo read/sync-write API
 5. statement/pay/disp  → async vs sync on the same Core
 6. otel + measure-slo → observe under local N accounts
 ```
