@@ -32,7 +32,9 @@
       (reject :dispute-already-active :clear-id clear-id)
 
       ;; An accepted dispute already credited this clear; a second one would
-      ;; credit the same amount again and drive open-balance negative.
+      ;; credit the same amount again (double refund). Pay-then-accept is
+      ;; different: the full clear is still credited, so leftover payment
+      ;; becomes a customer credit (open-balance may go negative).
       accepted-dispute
       (reject :clear-already-disputed :clear-id clear-id)
 

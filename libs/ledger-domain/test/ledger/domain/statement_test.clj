@@ -73,3 +73,8 @@
                {:fact-type :authorized :card-id "c1" :amount 999 :status :open :event-id "e4"}]]
     (is (= 3 (count (sut/build-lines facts))))
     (is (= 200 (sut/total-due facts)))))
+
+(deftest total-due-is-credit-when-payments-and-credits-exceed-clears
+  (is (= -400 (sut/total-due [{:fact-type :cleared :amount 1000}
+                              {:fact-type :payment :amount 400}
+                              {:fact-type :dispute-credit :amount 1000}]))))

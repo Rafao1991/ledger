@@ -37,6 +37,21 @@
                              :open-balance 100 :account-id "acc-1"}}))]
     (is (= :insufficient-limit (:reason r)))))
 
+(deftest authorizes-when-credit-balance-covers-amount-above-limit
+  (let [r (auth/decide-auth
+           (base-ctx {:amount 3100
+                      :card {:status :active :credit-limit 3000 :held 0
+                             :open-balance -400 :account-id "acc-1"}}))]
+    (is (= :authorized (:outcome r)))))
+
+(deftest declines-when-amount-exceeds-limit-plus-credit
+  (let [r (auth/decide-auth
+           (base-ctx {:amount 3401
+                      :card {:status :active :credit-limit 3000 :held 0
+                             :open-balance -400 :account-id "acc-1"}}))]
+    (is (= :declined (:outcome r)))
+    (is (= :insufficient-limit (:reason r)))))
+
 (deftest declines-inactive-card
   (let [r (auth/decide-auth
            (base-ctx {:card {:status :inactive :credit-limit 5000 :facts [] :account-id "acc-1"}}))]

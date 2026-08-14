@@ -396,6 +396,38 @@
     (is (= dispute-id (:dispute-id (svc/get-dispute service "a1" dispute-id))))
     (is (= :accepted (:status (svc/get-dispute service "a1" dispute-id))))))
 
+(deftest accept-dispute-after-partial-payment-is-customer-credit
+  (let [{:keys [store service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+        _ (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})
+        _ (svc/record-payment! service {:event-id "e-pay" :account-id "a1" :card-id "card-1"
+                                        :amount 400 :currency "BRL"})
+        open-r (svc/open-dispute! service {:event-id "e-open" :account-id "a1" :card-id "card-1"
+                                           :clear-id "e-clear"})
+        dispute-id (:dispute-id open-r)
+        _ (svc/start-dispute-review! service {:event-id "e-review" :account-id "a1"
+                                              :dispute-id dispute-id})
+        accept-r (svc/accept-dispute! service {:event-id "e-accept" :account-id "a1"
+                                               :dispute-id dispute-id})
+        card (store/get-card store "card-1")
+        view (svc/get-card-view service "a1" "card-1")
+        facts (store/card-facts store "card-1")
+        close-r (svc/close-statement! service {:event-id "e-close" :account-id "a1"})
+        spend (svc/apply-auth! service {:event-id "e-auth-credit" :account-id "a1"
+                                        :card-id "card-1" :amount 3400 :currency "BRL"})
+        over (svc/apply-auth! service {:event-id "e-auth-over" :account-id "a1"
+                                       :card-id "card-1" :amount 1 :currency "BRL"})]
+    (is (= :accepted (:outcome accept-r)))
+    (is (= -400 (:open-balance card)))
+    (is (= 3400 (:available view)))
+    (is (= 1000 (:amount (some #(when (= :dispute-credit (:fact-type %)) %) facts))))
+    (is (= -400 (get-in close-r [:statement :total-due])))
+    (is (= :authorized (:outcome spend)))
+    (is (= :declined (:outcome over)))
+    (is (= :insufficient-limit (:reason over)))))
+
 (deftest dispute-reject-through-service
   (let [{:keys [store service]} (seed-service)
         _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
