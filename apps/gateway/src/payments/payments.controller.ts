@@ -6,6 +6,7 @@ import { AuthzService } from '../authz/authz.service';
 import { IdempotencyKey } from '../common/idempotency-key.decorator';
 import { requireIdempotencyKey } from '../common/idempotency';
 import { respondWithOutcome } from '../common/respond-with-outcome';
+import { requireCardId, requirePositiveAmount } from '../common/write-body';
 import { LedgerClientService, scopedEventId } from '../ledger-client/ledger-client.service';
 import { mapPaymentOutcome } from '../ledger-client/response-mappers';
 
@@ -33,7 +34,9 @@ export class PaymentsController {
     requireIdempotencyKey(idempotencyKey);
     const accountId = this.authz.resolveAccountId(claims, queryAccountId);
     const eventId = scopedEventId(accountId, 'record-payment', idempotencyKey)!;
-    const response = await this.ledgerClient.recordPayment(eventId, accountId, body.card_id, body.amount);
+    const cardId = requireCardId(body?.card_id);
+    const amount = requirePositiveAmount(body?.amount);
+    const response = await this.ledgerClient.recordPayment(eventId, accountId, cardId, amount);
     return respondWithOutcome(res, mapPaymentOutcome(response));
   }
 }

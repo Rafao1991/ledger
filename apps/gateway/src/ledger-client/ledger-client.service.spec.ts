@@ -1,6 +1,6 @@
-import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
+import { HttpException, NotFoundException } from '@nestjs/common';
 import { ClientGrpc } from '@nestjs/microservices';
-import { of, throwError } from 'rxjs';
+import { of, throwError, TimeoutError } from 'rxjs';
 import { LedgerClientService, scopedEventId } from './ledger-client.service';
 
 describe('scopedEventId', () => {
@@ -37,11 +37,23 @@ describe('LedgerClientService', () => {
     await expect(service.getAccount('missing')).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('maps INVALID_ARGUMENT to a BadRequestException', async () => {
+  it('maps INVALID_ARGUMENT to a generic BadRequestException', async () => {
     const service = serviceWith({
       recordPayment: jest.fn().mockReturnValue(throwError(() => ({ code: 3, details: 'missing event id' }))),
     });
-    await expect(service.recordPayment('', 'a1', 'card-1', 100)).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.recordPayment('', 'a1', 'card-1', 100)).rejects.toMatchObject({
+      message: 'invalid argument',
+    });
+  });
+
+  it('maps DEADLINE_EXCEEDED to a 503 HttpException', async () => {
+    const service = serviceWith({ getAccount: jest.fn().mockReturnValue(throwError(() => ({ code: 4 }))) });
+    await expect(service.getAccount('a1')).rejects.toMatchObject({ status: 503, message: 'core unavailable' });
+  });
+
+  it('maps RxJS TimeoutError to a 503 HttpException', async () => {
+    const service = serviceWith({ getAccount: jest.fn().mockReturnValue(throwError(() => new TimeoutError())) });
+    await expect(service.getAccount('a1')).rejects.toMatchObject({ message: 'core unavailable' });
   });
 
   it('maps UNAVAILABLE to a 503 HttpException', async () => {

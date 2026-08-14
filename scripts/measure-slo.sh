@@ -136,6 +136,15 @@ def float_or_none(raw):
         return None
     return x
 
+def env_num(name):
+    v = os.environ.get(name)
+    if not v:
+        return None
+    try:
+        return float(v)
+    except ValueError:
+        return None
+
 prom = {
     "lag_sum": float_or_none(os.environ.get("PROM_LAG_SUM")),
     "seed_p50_s": float_or_none(os.environ.get("PROM_SEED_P50_S")),
@@ -154,8 +163,9 @@ out_path = sys.argv[2]
 baseline, peak = float(sys.argv[3]), float(sys.argv[4])
 ok, total = int(sys.argv[5]), int(sys.argv[6])
 avail = (ok / total) if total else None
+allow_sim = os.environ.get("SLO_ALLOW_SIM_FALLBACK") == "1"
 seed_p95 = prom.get("seed_p95_s")
-if seed_p95 is None:
+if seed_p95 is None and allow_sim:
     sim_ms = sim.get("seed", {}).get("p95Ms")
     seed_p95 = (sim_ms / 1000.0) if sim_ms is not None else None
 apply_p95 = prom.get("apply_auth_p95_s")
@@ -169,7 +179,13 @@ slo = {
     "lag_zero": prom.get("lag_sum") == 0.0,
 }
 out = {
-    "envelope": {"host": "MacBook Pro M4", "docker": {"vcpu": 4, "ramGiB": 16}},
+    "envelope": {
+        "host": os.environ.get("SLO_HOST") or "unknown",
+        "docker": {
+            "vcpu": env_num("SLO_DOCKER_VCPU"),
+            "ramGiB": env_num("SLO_DOCKER_RAM_GIB"),
+        },
+    },
     "simulator": sim,
     "resources": {"baselineRssMiB": baseline, "peakRssMiB": peak},
     "gatewayProbes": {"ok": ok, "total": total, "availability": avail},

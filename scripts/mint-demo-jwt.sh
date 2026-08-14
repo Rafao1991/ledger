@@ -15,6 +15,7 @@ if command -v jwt >/dev/null 2>&1; then
   jwt encode \
     --secret "$GATEWAY_JWT_SECRET" \
     --alg HS256 \
+    --exp 24h \
     --sub "$SUB" \
     --payload "$(printf '{"account_id":"%s","roles":%s}' \
       "$ACCOUNT_ID" \

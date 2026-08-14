@@ -72,6 +72,18 @@
          (is (= (.getAuthId r1) (.getAuthId r2)))
          (is (= (.getOutcome r1) (.getOutcome r2))))))))
 
+(deftest seed-existing-account-is-already-exists-grpc
+  (with-stub
+   (fn [stub]
+     (is (true? (.getOk (.seed stub (seed-request)))))
+     (let [ex (try
+                (.seed stub (seed-request))
+                nil
+                (catch StatusRuntimeException e e))]
+       (is (some? ex))
+       (is (= io.grpc.Status$Code/ALREADY_EXISTS (.getCode (.getStatus ex))))
+       (is (re-find #"account already exists" (.getMessage ex)))))))
+
 (deftest decline-reason-uses-snake-case-grpc
   (with-stub
    (fn [stub]

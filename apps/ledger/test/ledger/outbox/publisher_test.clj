@@ -44,3 +44,8 @@
 (deftest producer-props-sets-linger-ms
   (is (= "20" (get (pub/producer-props "localhost:9092")
                    ProducerConfig/LINGER_MS_CONFIG))))
+
+(deftest safe-publish-swallows-unexpected-throw
+  (let [store (mem/create-store)]
+    (with-redefs [pub/publish-pending! (fn [_ _] (throw (ex-info "datomic down" {})))]
+      (is (= :error (pub/safe-publish! store (fn [_] nil)))))))

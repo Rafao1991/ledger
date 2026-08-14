@@ -80,6 +80,16 @@
     (is (= :cleared (:status (p/find-auth s "card-1" "e-a"))))
     (is (nil? (p/find-open-auth s "card-1" "e-a")))))
 
+(deftest find-auth-returns-declined-fact
+  (let [s (seed-store (fresh-store "find-auth-declined"))]
+    (p/append-result! s {:event-id "e-d" :account-id "acc-1" :card-id "card-1"
+                         :result {:outcome :declined :auth-id "e-d"
+                                  :facts-to-append [{:fact-type :declined :auth-id "e-d" :amount 100
+                                                     :reason :insufficient-limit}]
+                                  :card-projection-patch {:held-delta 0}}})
+    (is (= :declined (:fact-type (p/find-auth s "card-1" "e-d"))))
+    (is (nil? (p/find-open-auth s "card-1" "e-d")))))
+
 (deftest datomic-lifecycle-clear-idempotent-by-event-id
   (let [store (seed-store (fresh-store "03"))
         _ (p/append-result! store {:event-id "e-auth" :account-id "acc-1" :card-id "card-1"

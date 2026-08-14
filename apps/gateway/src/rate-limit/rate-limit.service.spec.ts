@@ -41,4 +41,10 @@ describe('RateLimitService', () => {
     service.reset();
     expect(service.tryConsume('sub-1')).toBe(true);
   });
+
+  it('falls back to 120 when GATEWAY_RATE_PER_MIN is junk', () => {
+    process.env.GATEWAY_RATE_PER_MIN = 'abc';
+    const service = new RateLimitService(clock);
+    expect(service.tryConsume('sub-1')).toBe(true);
+  });
 });

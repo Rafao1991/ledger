@@ -151,6 +151,32 @@
   (is (= 100 (pub/positive-long "0" 100)))
   (is (= 3 (pub/positive-long "3" 100))))
 
+(deftest seed-parallelism-defaults
+  (is (= 8 (pub/seed-parallelism nil)))
+  (is (= 8 (pub/seed-parallelism "")))
+  (is (= 8 (pub/seed-parallelism "0")))
+  (is (= 8 (pub/seed-parallelism "nope")))
+  (is (= 3 (pub/seed-parallelism "3"))))
+
+(deftest seed-parallelism-one-still-seeds-all-accounts
+  (let [seeded (atom [])
+        stop (ex-info "stop-after-seed" {})]
+    (with-redefs [pub/seed-parallelism (constantly 1)
+                  pub/post-seed! (fn [spec]
+                                   (swap! seeded conj spec)
+                                   true)
+                  pub/make-producer (fn [_]
+                                      (throw stop))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"stop-after-seed"
+                            (pub/run-load-slo-publisher!
+                             :accounts 3
+                             :events-per-account 1
+                             :kafka-bootstrap "fake:9092")))
+      (is (= 3 (count @seeded)))
+      (is (= #{"slo-a1" "slo-a2" "slo-a3"}
+             (set (map :account-id @seeded)))))))
+
 (deftest plan-load-slo-cycles-causal-and-repeatable
   (let [specs [{:account-id "slo-a1" :card-id "card-1"}
                {:account-id "slo-a2" :card-id "card-2"}]

@@ -36,4 +36,13 @@ describe('PaymentsController', () => {
       controller.recordPayment(opsClaims, 'acc-1', 'idem-2', { card_id: 'card-1', amount: 100 }, fakeResponse()),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it('rejects a missing card_id before gRPC', async () => {
+    const ledgerClient = { recordPayment: jest.fn() };
+    const controller = new PaymentsController(new AuthzService(), ledgerClient as unknown as LedgerClientService);
+    await expect(
+      controller.recordPayment(customerClaims, undefined, 'idem-1', {} as { card_id: string; amount: number }, fakeResponse()),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(ledgerClient.recordPayment).not.toHaveBeenCalled();
+  });
 });

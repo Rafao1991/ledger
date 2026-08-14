@@ -4,6 +4,7 @@ import { CurrentClaims } from '../auth/current-claims.decorator';
 import { AuthzService } from '../authz/authz.service';
 import { LedgerClientService } from '../ledger-client/ledger-client.service';
 import { grpcRepeated } from '../common/grpc-repeated';
+import { parseOptionalNonNegInt } from '../common/parse-int';
 import { mapTransaction } from '../ledger-client/response-mappers';
 
 @Controller('v1/transactions')
@@ -26,8 +27,8 @@ export class TransactionsController {
     const response = await this.ledgerClient.listTransactions(accountId, {
       cardId,
       status,
-      limit: limit ? Number.parseInt(limit, 10) : undefined,
-      offset: offset ? Number.parseInt(offset, 10) : undefined,
+      limit: parseOptionalNonNegInt(limit, 'limit'),
+      offset: parseOptionalNonNegInt(offset, 'offset'),
     });
     return { transactions: grpcRepeated(response.transactions).map(mapTransaction) };
   }

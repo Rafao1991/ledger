@@ -102,14 +102,15 @@
       :else nil)))
 
 (defn- auth-ids-newest-first [facts]
-  (->> facts
-       (reduce (fn [acc f]
-                 (let [aid (:auth-id f)]
-                   (if (and aid (not (contains? (set acc) aid)))
-                     (conj acc aid)
-                     acc)))
-               [])
-       reverse))
+  (-> (reduce (fn [{:keys [ids seen] :as acc} f]
+                (let [aid (:auth-id f)]
+                  (if (and aid (not (contains? seen aid)))
+                    {:ids (conj ids aid) :seen (conj seen aid)}
+                    acc)))
+              {:ids [] :seen #{}}
+              facts)
+      :ids
+      reverse))
 
 (defn- page-coll [coll {:keys [limit offset]}]
   (cond->> coll
@@ -177,6 +178,13 @@
     (assoc fact :card-id card-id)
     fact))
 
+(defn- card-write?
+  [{:keys [facts-to-append auth-patches card-projection-patch]}]
+  (or (seq facts-to-append)
+      (seq auth-patches)
+      (not (zero? (or (:held-delta card-projection-patch) 0)))
+      (not (zero? (or (:open-balance-delta card-projection-patch) 0)))))
+
 (defn- facts-tied-to-auth [facts auth-id]
   (let [clear-id (:clear-id (some #(when (and (= auth-id (:auth-id %))
                                                (= :cleared (:fact-type %)))
@@ -242,17 +250,18 @@
                    [?e :outbox/id ?id]
                    [?e :outbox/created-at ?created]]
                  db)
-        rows (->> ids
-                  (sort-by second)
-                  (map (fn [[id _]]
-                         (let [e (d/pull db '[*] [:outbox/id id])]
-                           {:id (:outbox/id e)
-                            :topic (:outbox/topic e)
-                            :payload (:outbox/payload e)
-                            :status (:outbox/status e)
-                            :created-at (:outbox/created-at e)
-                            :event-id (:outbox/event-id e)}))))]
-    (vec (if limit (take limit rows) rows))))
+        selected (->> ids
+                      (sort-by second)
+                      (#(if limit (take limit %) %)))]
+    (mapv (fn [[id _]]
+            (let [e (d/pull db '[*] [:outbox/id id])]
+              {:id (:outbox/id e)
+               :topic (:outbox/topic e)
+               :payload (:outbox/payload e)
+               :status (:outbox/status e)
+               :created-at (:outbox/created-at e)
+               :event-id (:outbox/event-id e)}))
+          selected)))
 
 (defn- make-store [conn]
   (reify p/FactStore
@@ -302,15 +311,24 @@
        (d/pull (d/db conn) '[*] [:event/id event-id])))
 
     (find-auth [_ card-id auth-id]
-      (pull-fact (d/db conn) card-id
-                 '[:find (pull ?f [*]) .
-                   :in $ ?card-id ?auth-id
-                   :where
-                   [?c :card/id ?card-id]
-                   [?f :fact/card ?c]
-                   [?f :fact/type :authorized]
-                   [?f :fact/auth-id ?auth-id]]
-                 auth-id))
+      (let [db (d/db conn)]
+        (or (pull-fact db card-id
+                       '[:find (pull ?f [*]) .
+                         :in $ ?card-id ?auth-id
+                         :where
+                         [?c :card/id ?card-id]
+                         [?f :fact/card ?c]
+                         [?f :fact/type :authorized]
+                         [?f :fact/auth-id ?auth-id]]
+                       auth-id)
+            (pull-fact db card-id
+                       '[:find (pull ?f [*]) .
+                         :in $ ?card-id ?auth-id
+                         :where
+                         [?c :card/id ?card-id]
+                         [?f :fact/card ?c]
+                         [?f :fact/auth-id ?auth-id]]
+                       auth-id))))
 
     (find-open-auth [this card-id auth-id]
       (let [f (p/find-auth this card-id auth-id)]
@@ -349,24 +367,26 @@
               held-delta (get-in result [:card-projection-patch :held-delta] 0)
               open-balance-delta (get-in result [:card-projection-patch :open-balance-delta] 0)
               facts (:facts-to-append result)
-              per-card-txs (mapcat
-                            (fn [cid]
-                              (let [card-pull (d/pull db '[:card/held :card/open-balance] [:card/id cid])
-                                    new-held (+ (or (:card/held card-pull) 0) held-delta)
-                                    new-open-balance (+ (or (:card/open-balance card-pull) 0) open-balance-delta)
-                                    fact-txs (map-indexed
-                                              (fn [idx fact]
-                                                (fact->tx (str event-id "-fact-" idx "-" cid)
-                                                          account-id
-                                                          cid
-                                                          fact))
-                                              facts)
-                                    patch-txs (auth-patch-txs db cid (:auth-patches result))
-                                    card-tx {:card/id cid
-                                             :card/held new-held
-                                             :card/open-balance new-open-balance}]
-                                (into [card-tx] (concat patch-txs fact-txs))))
-                            card-ids)
+              per-card-txs (if-not (card-write? result)
+                             []
+                             (mapcat
+                              (fn [cid]
+                                (let [card-pull (d/pull db '[:card/held :card/open-balance] [:card/id cid])
+                                      new-held (+ (or (:card/held card-pull) 0) held-delta)
+                                      new-open-balance (+ (or (:card/open-balance card-pull) 0) open-balance-delta)
+                                      fact-txs (map-indexed
+                                                (fn [idx fact]
+                                                  (fact->tx (str event-id "-fact-" idx "-" cid)
+                                                            account-id
+                                                            cid
+                                                            fact))
+                                                facts)
+                                      patch-txs (auth-patch-txs db cid (:auth-patches result))
+                                      card-tx {:card/id cid
+                                               :card/held new-held
+                                               :card/open-balance new-open-balance}]
+                                  (into [card-tx] (concat patch-txs fact-txs))))
+                              card-ids))
               event-tx (cond-> {:event/id event-id
                                 :event/outcome (:outcome result)
                                 :event/payload (pr-str result)}

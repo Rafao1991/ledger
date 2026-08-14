@@ -97,6 +97,8 @@ O publisher:
 3. Total de auths ≈ `ACCOUNTS × EVENTS_PER_ACCOUNT` (cada ciclo `full` gera mais mensagens Kafka além do auth).
 
 - Retryable `:auth-not-found` / `:clear-not-found` **não** são persistidos; workers fazem seek e reaplicam.
+- **Exceções** no apply fazem seek; **JSON poison** ainda pula após `LEDGER_WORKER_POISON_SEEKS` (padrão 20).
+- Kafka `eventId` em branco em clear/settle/expire/statement **não** é commitado.
 
 | Variável | Padrão | Uso |
 | -------- | ------ | --- |
@@ -107,6 +109,7 @@ O publisher:
 | `CLEAR_LAG_MIN` / `CLEAR_LAG_MAX` | `0.05` / `0.40` | Lag virtual após auth (sem unidade) |
 | `SETTLE_LAG_MIN` / `SETTLE_LAG_MAX` | `0.05` / `0.40` | Lag virtual após clear |
 | `LEDGER_WORKER_RETRY_BACKOFF_MS` | `50` | Sleep após seek no ingest |
+| `SEED_PARALLELISM` | `8` | Seeds gRPC concorrentes em `load-slo` |
 | `RATE_PER_SEC` | opcional | Throttle entre eventos |
 | `CURRENCY` | `BRL` | Moeda |
 
@@ -296,7 +299,7 @@ Precisa existir **clear real** (saldo aberto). Melhor caminho: completar o Passo
 MODE=statement-close SKIP_SEED=true ./scripts/publish-statement-close.sh
 ```
 
-Use `SKIP_SEED=true` se a conta já tem saldo — reseeding zera as projeções.
+Use `SKIP_SEED=true` se a conta já tem saldo — seed de um `account-id` existente falha com gRPC `ALREADY_EXISTS`. Repetir `load-slo` / `measure-slo` em volume Datomic persistente exige `make compose-down` (volumes) ou novos account ids.
 
 **Pagamento e disputa (síncrono no Gateway):**
 
@@ -355,6 +358,10 @@ ACCOUNTS=10000 EVENTS_PER_ACCOUNT=50 ./scripts/measure-slo.sh
 ```
 
 O seed acontece via **gRPC in-process** ao Core; Kafka carrega auth/clear/settle após o seed. O ingest local usa **4 partições / 4 workers in-process** keyed por `accountId`.
+
+- **Não espere** que `10k×50` passe todos os SLOs no notebook — veja o README para resultados históricos da run nomeada.
+- `measure-slo`: Prometheus NaN no scrape → **MISS**, salvo `SLO_ALLOW_SIM_FALLBACK=1` (só seed p95; usa JSON do simulador).
+- Defina `SLO_HOST`, `SLO_DOCKER_VCPU`, `SLO_DOCKER_RAM_GIB` para gravar metadados de envelope em `docs/slo-runs/*.json`.
 
 **UIs:**
 

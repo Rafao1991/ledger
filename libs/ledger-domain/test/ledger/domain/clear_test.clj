@@ -29,6 +29,12 @@
                    (base {:open-auth {:fact-type :authorized :auth-id "a1"
                                       :amount 1000 :status :expired}}))))))
 
+(deftest rejects-declined-auth
+  (is (= :auth-not-open
+         (:reason (clear/decide-clear
+                   (base {:open-auth {:fact-type :declined :auth-id "a1"
+                                      :amount 1000 :reason :insufficient-limit}}))))))
+
 (deftest idempotent-replay
   (let [prior {:outcome :cleared :clear-id "e-c1"}]
     (is (= prior (clear/decide-clear (base {:prior-event-result prior}))))))

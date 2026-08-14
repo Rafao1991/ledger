@@ -57,6 +57,18 @@
             (tel/end-span! tel span {:status :error :error (.getMessage e) :pending pending})
             (throw e)))))))
 
+(defn safe-publish!
+  [fact-store send-fn]
+  (try
+    (publish-pending! fact-store send-fn)
+    :ok
+    (catch InterruptedException e
+      (throw e))
+    (catch Exception e
+      (binding [*out* *err*]
+        (println (str "outbox poll error: " (.getMessage e))))
+      :error)))
+
 (defn producer-props [bootstrap]
   {ProducerConfig/BOOTSTRAP_SERVERS_CONFIG bootstrap
    ProducerConfig/KEY_SERIALIZER_CLASS_CONFIG (.getName StringSerializer)
@@ -86,8 +98,13 @@
                   " (bootstrap " kafka-bootstrap ")"))
     (try
       (loop []
-        (publish-pending! store send)
-        (Thread/sleep poll-ms)
-        (recur))
+        (when-not (.isInterrupted (Thread/currentThread))
+          (try
+            (safe-publish! store send)
+            (Thread/sleep poll-ms)
+            (catch InterruptedException _
+              (.interrupt (Thread/currentThread))))
+          (when-not (.isInterrupted (Thread/currentThread))
+            (recur))))
       (finally
         (when producer (.close producer))))))

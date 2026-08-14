@@ -72,6 +72,21 @@ describe('DisputesController (writes)', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it('rejects a missing clear_id before gRPC', async () => {
+    const ledgerClient = { openDispute: jest.fn() };
+    const controller = new DisputesController(new AuthzService(), ledgerClient as unknown as LedgerClientService);
+    await expect(
+      controller.openDispute(
+        customerClaims,
+        undefined,
+        'idem-1',
+        { card_id: 'card-1', clear_id: '' },
+        fakeResponse(),
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(ledgerClient.openDispute).not.toHaveBeenCalled();
+  });
+
   it('requires the ops role on review/accept/reject', async () => {
     const controller = new DisputesController(new AuthzService(), {} as LedgerClientService);
     await expect(controller.startReview(customerClaims, 'd1', 'acc-1', 'idem-4', fakeResponse())).rejects.toBeInstanceOf(

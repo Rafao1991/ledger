@@ -32,6 +32,22 @@
     (is (= :authorized (:outcome r1)))
     (is (= r1 r2))))
 
+(deftest seed-refuses-existing-account
+  (let [{:keys [store service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e1" :account-id "a1" :card-id "card-1"
+                                    :amount 100 :currency "BRL"})
+        held-before (:held (store/get-card store "card-1"))
+        facts-before (store/card-facts store "card-1")
+        ex (try
+             (svc/seed! service {:customer-id "c1" :account-id "a1" :billing-day 5
+                                 :cards [{:card-id "card-1" :credit-limit 3000 :last4 "9999" :token "t"}]})
+             nil
+             (catch Exception e e))]
+    (is (some? ex))
+    (is (= :account-already-exists (:reason (ex-data ex))))
+    (is (= held-before (:held (store/get-card store "card-1"))))
+    (is (= facts-before (store/card-facts store "card-1")))))
+
 (deftest apply-auth-emits-telemetry-span
   (let [tel-store (atom-store/create)]
     (try
@@ -96,10 +112,47 @@
         _ (svc/seed! s {:customer-id "c1" :account-id "a1" :billing-day 5
                         :cards [{:card-id "card-1" :credit-limit 3000 :last4 "9999" :token "t"}]})
         _ (svc/seed! s {:customer-id "c2" :account-id "a2" :billing-day 10 :cards []})
+        facts-before (store/card-facts store "card-1")
         r (svc/apply-auth! s {:event-id "e2" :account-id "a2" :card-id "card-1"
                               :amount 100 :currency "BRL"})]
     (is (= :declined (:outcome r)))
-    (is (= :card-not-found (:reason r)))))
+    (is (= :card-not-found (:reason r)))
+    (is (= facts-before (store/card-facts store "card-1")))
+    (is (some? (store/lookup-event store "e2")))))
+
+(deftest apply-auth-missing-card-does-not-create-card
+  (let [{:keys [store service]} (seed-service)
+        r (svc/apply-auth! service {:event-id "e-ghost" :account-id "a1" :card-id "ghost"
+                                    :amount 100 :currency "BRL"})]
+    (is (= :declined (:outcome r)))
+    (is (= :card-not-found (:reason r)))
+    (is (nil? (store/get-card store "ghost")))
+    (is (empty? (store/card-facts store "ghost")))
+    (is (some? (store/lookup-event store "e-ghost")))))
+
+(deftest clear-of-declined-auth-is-auth-not-open-and-stored
+  (let [{:keys [store service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 9999 :currency "BRL"})
+        r (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 9999 :currency "BRL"})]
+    (is (= :declined (:outcome (store/lookup-event store "e-auth"))))
+    (is (= :rejected (:outcome r)))
+    (is (= :auth-not-open (:reason r)))
+    (is (some? (store/lookup-event store "e-clear")))))
+
+(deftest settle-after-amount-mismatch-clear-is-terminal
+  (let [{:keys [store service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL"})
+        clear-r (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                           :auth-id "e-auth" :amount 999 :currency "BRL"})
+        r (svc/apply-settle! service {:event-id "e-settle" :account-id "a1" :card-id "card-1"
+                                      :clear-id "e-clear"})]
+    (is (= :amount-mismatch (:reason clear-r)))
+    (is (= :rejected (:outcome r)))
+    (is (= :clear-rejected (:reason r)))
+    (is (some? (store/lookup-event store "e-settle")))))
 
 (deftest auth-clear-through-service
   (let [{:keys [store service]} (seed-service)
@@ -262,6 +315,15 @@
     (is (nil? (svc/get-card-view service "a1" "missing")))
     (is (nil? (svc/get-card-view service "a2" "card-1")))
     (is (nil? (svc/list-card-views service "missing")))))
+
+(deftest card-view-available-matches-projections
+  (let [{:keys [service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-100" :account-id "a1" :card-id "card-1"
+                                    :amount 100 :currency "BRL"})
+        card (svc/get-card-view service "a1" "card-1")]
+    (is (= 100 (:held card)))
+    (is (= 0 (:open-balance card)))
+    (is (= 2900 (:available card)))))
 
 (deftest transaction-reads
   (let [{:keys [service]} (seed-service)

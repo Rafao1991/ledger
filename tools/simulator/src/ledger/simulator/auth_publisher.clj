@@ -168,6 +168,10 @@
   (let [n (try (some-> s not-empty Long/parseLong) (catch Exception _ nil))]
     (if (and n (pos? n)) n default)))
 
+(defn seed-parallelism
+  ([s] (positive-long s 8))
+  ([] (seed-parallelism (System/getenv "SEED_PARALLELISM"))))
+
 (defn parse-lag-range
   [min-s max-s default-min default-max]
   (let [parse (fn [s]
@@ -437,17 +441,20 @@
     (let [seed-t0 (System/nanoTime)
           durations (atom [])
           ok (atom 0)
-          fail (atom 0)]
-      (doseq [spec account-specs]
-        (let [t0 (System/nanoTime)]
-          (try
-            (post-seed! spec)
-            (swap! ok inc)
-            (catch Exception e
-              (swap! fail inc)
-              (throw e))
-            (finally
-              (swap! durations conj (/ (double (- (System/nanoTime) t0)) 1e6))))))
+          fail (atom 0)
+          par (seed-parallelism)
+          seed-one! (fn [spec]
+                      (let [t0 (System/nanoTime)]
+                        (try
+                          (post-seed! spec)
+                          (swap! ok inc)
+                          (catch Exception e
+                            (swap! fail inc)
+                            (throw e))
+                          (finally
+                            (swap! durations conj (/ (double (- (System/nanoTime) t0)) 1e6))))))]
+      (doseq [batch (partition-all par account-specs)]
+        (run! deref (mapv #(future (seed-one! %)) batch)))
       (let [seed-wall-ms (/ (double (- (System/nanoTime) seed-t0)) 1e6)
             seed (stats/seed-summary {:ok @ok :fail @fail :durations-ms @durations :wall-ms seed-wall-ms})
             pub-t0 (System/nanoTime)

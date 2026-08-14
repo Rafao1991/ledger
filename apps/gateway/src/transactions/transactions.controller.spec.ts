@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Claims } from '../auth/claims';
 import { AuthzService } from '../authz/authz.service';
 import { LedgerClientService } from '../ledger-client/ledger-client.service';
@@ -23,5 +24,14 @@ describe('TransactionsController', () => {
     const controller = new TransactionsController(new AuthzService(), ledgerClient as unknown as LedgerClientService);
     await controller.listTransactions(claims, undefined, 'card-1', 'cleared', '10', '0');
     expect(ledgerClient.listTransactions).toHaveBeenCalledWith('acc-1', { cardId: 'card-1', status: 'cleared', limit: 10, offset: 0 });
+  });
+
+  it('rejects a non-numeric limit', async () => {
+    const ledgerClient = { listTransactions: jest.fn() };
+    const controller = new TransactionsController(new AuthzService(), ledgerClient as unknown as LedgerClientService);
+    await expect(controller.listTransactions(claims, undefined, undefined, undefined, 'abc', undefined)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(ledgerClient.listTransactions).not.toHaveBeenCalled();
   });
 });

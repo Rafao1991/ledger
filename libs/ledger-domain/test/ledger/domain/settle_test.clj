@@ -31,6 +31,13 @@
     (is (= :clear-not-found (:reason r)))
     (is (= "c1" (:clear-id r)))))
 
+(deftest rejects-stored-clear-reject
+  (let [r (settle/decide-settle (base {:clear-fact nil
+                                       :clear-event {:outcome :rejected :reason :amount-mismatch}}))]
+    (is (= :rejected (:outcome r)))
+    (is (= :clear-rejected (:reason r)))
+    (is (= "c1" (:clear-id r)))))
+
 (deftest rejects-already-settled
   (let [r (settle/decide-settle (base {:already-settled? true}))]
     (is (= :rejected (:outcome r)))

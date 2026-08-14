@@ -109,6 +109,7 @@
 (defn success-outcome?
   [topic result]
   (cond
+    (= :missing-event-id (:reason result)) false
     (retryable-rejection? result) false
     (= topic topic-auth) (apply-auth-outcome? result)
     :else (lifecycle-outcome? result)))
@@ -137,25 +138,31 @@
         t0 (System/nanoTime)]
     (try
       (let [ok? (try
-                  (let [domain (parse-message-by-topic topic (.value record))
-                        result (apply-domain! service topic domain)
-                        label (or (last (str/split topic #"\.")) topic)]
-                    (cond
-                      (success-outcome? topic result)
-                      (do (when (zero? (mod (inc (.offset record)) (log-every)))
-                            (println (str label " ok event=" (:event-id domain)
-                                          " outcome=" (name (:outcome result)))))
-                          true)
-                      (retryable-rejection? result)
-                      (do (tel/inc-counter! telemetry "ledger_worker_retries_total"
-                                            {:reason (name (:reason result))})
-                          (println (str label " retryable rejection event=" (:event-id domain)
-                                        " reason=" (name (:reason result))))
-                          :retryable)
-                      :else
-                      (do (println (str label " unexpected outcome event=" (:event-id domain)
-                                        " result=" result))
-                          false)))
+                  (let [domain (parse-message-by-topic topic (.value record))]
+                    (try
+                      (let [result (apply-domain! service topic domain)
+                            label (or (last (str/split topic #"\.")) topic)]
+                        (cond
+                          (success-outcome? topic result)
+                          (do (when (zero? (mod (inc (.offset record)) (log-every)))
+                                (println (str label " ok event=" (:event-id domain)
+                                              " outcome=" (name (:outcome result)))))
+                              true)
+                          (retryable-rejection? result)
+                          (do (tel/inc-counter! telemetry "ledger_worker_retries_total"
+                                                {:reason (name (:reason result))})
+                              (when (zero? (mod (inc (.offset record)) (log-every)))
+                                (println (str label " retryable rejection event=" (:event-id domain)
+                                              " reason=" (name (:reason result)))))
+                              :retryable)
+                          :else
+                          (do (println (str label " unexpected outcome event=" (:event-id domain)
+                                            " result=" result))
+                              false)))
+                      (catch Exception e
+                        (println (str "Process error topic=" topic " offset=" (.offset record)
+                                      ": " (.getMessage e)))
+                        :transient)))
                   (catch Exception e
                     (println (str "Process error topic=" topic " offset=" (.offset record)
                                   ": " (.getMessage e)))
@@ -341,7 +348,7 @@
         (do (vswap! poison dissoc [(.topic r) (.partition r)])
             true)
         (let [k [(.topic r) (.partition r)]
-              retryable? (= :retryable result)
+              retryable? (contains? #{:retryable :transient} result)
               [st skip?] (poison-tick @poison k (.offset r) retryable? threshold)]
           (vreset! poison st)
           (if (and skip? (not retryable?))

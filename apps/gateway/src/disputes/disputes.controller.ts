@@ -6,6 +6,7 @@ import { AuthzService } from '../authz/authz.service';
 import { IdempotencyKey } from '../common/idempotency-key.decorator';
 import { requireIdempotencyKey } from '../common/idempotency';
 import { respondWithOutcome } from '../common/respond-with-outcome';
+import { requireCardId, requireClearId } from '../common/write-body';
 import { LedgerClientService, scopedEventId } from '../ledger-client/ledger-client.service';
 import { grpcRepeated } from '../common/grpc-repeated';
 import { mapDispute, mapDisputeOutcome } from '../ledger-client/response-mappers';
@@ -52,7 +53,9 @@ export class DisputesController {
     requireIdempotencyKey(idempotencyKey);
     const accountId = this.authz.resolveAccountId(claims, queryAccountId);
     const eventId = scopedEventId(accountId, 'open-dispute', idempotencyKey)!;
-    const response = await this.ledgerClient.openDispute(eventId, accountId, body.card_id, body.clear_id);
+    const cardId = requireCardId(body?.card_id);
+    const clearId = requireClearId(body?.clear_id);
+    const response = await this.ledgerClient.openDispute(eventId, accountId, cardId, clearId);
     return respondWithOutcome(res, mapDisputeOutcome(response));
   }
 

@@ -158,6 +158,8 @@ Gerar stubs (opcional): `./scripts/gen-proto.sh`
 O consumer in-process mapeia tópicos → `ledger.core.service` (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Broker padrão: `localhost:9092` (`KAFKA_BOOTSTRAP`).
 
 - Retryable `:auth-not-found` / `:clear-not-found` **não** são persistidos; workers fazem seek e reaplicam.
+- **Exceções** no apply fazem seek; **JSON poison** ainda pula após `LEDGER_WORKER_POISON_SEEKS` (padrão 20).
+- Kafka `eventId` em branco em clear/settle/expire/statement **não** é commitado.
 
 ### 3. Outbox (tópicos de outcome)
 
@@ -212,7 +214,7 @@ make run-sim
 
 `MODE=full`: auth → clear → settle por evento.  
 `MODE=expire`: auth → expire (held volta a 0).  
-`MODE=statement-close`: publica fechamento (prefira `SKIP_SEED=true` se já houver saldos — reseeding zera as projeções).
+`MODE=statement-close`: publica fechamento (prefira `SKIP_SEED=true` se já houver saldos — seed de um `account-id` existente falha com gRPC `ALREADY_EXISTS`). Repetir `load-slo` / `measure-slo` em volume Datomic persistente exige `make compose-down` (volumes) ou novos account ids.
 
 ### 5. Gateway (API pública)
 
@@ -325,6 +327,7 @@ Controles de carga:
 | `CLEAR_LAG_MIN` / `CLEAR_LAG_MAX` | `0.05` / `0.40` | Lag virtual após auth (adimensional) |
 | `SETTLE_LAG_MIN` / `SETTLE_LAG_MAX` | `0.05` / `0.40` | Lag virtual após clear |
 | `LEDGER_WORKER_RETRY_BACKOFF_MS` | `50` | Sleep após seek no ingest |
+| `SEED_PARALLELISM` | `8` | Seeds gRPC concorrentes em `load-slo` |
 
 - `load-slo`: `LOG_EVERY` (padrão 1000); `CLEAR_LAG_MIN` pode ser `0`.
 
@@ -337,6 +340,10 @@ Não é SLA de banco de produção. Os números valem só no `MODE=load-slo` loc
 **Envelope:** MacBook Pro M4 (24 GiB host); Docker Desktop **4 vCPU / 16 GiB**.
 **Carga nomeada:** `ACCOUNTS=10000 EVENTS_PER_ACCOUNT=50` (~1,5M mensagens Kafka: auth+clear+settle).
 **Reproduzir:** `make compose-up` e depois `ACCOUNTS=10000 EVENTS_PER_ACCOUNT=50 ./scripts/measure-slo.sh`
+
+- **Não espere** que `10k×50` passe todos os SLOs no notebook — a tabela abaixo é uma run **histórica**, não garantia.
+- `measure-slo`: Prometheus NaN no scrape → **MISS**, salvo `SLO_ALLOW_SIM_FALLBACK=1` (só seed p95; usa JSON do simulador).
+- Metadados de envelope em `docs/slo-runs/*.json` vêm de `SLO_HOST`, `SLO_DOCKER_VCPU`, `SLO_DOCKER_RAM_GIB` (opcionais).
 
 Sanity (não é a run de SLO): `./scripts/run-load-slo.sh` ainda usa padrão `100×5`.
 

@@ -9,7 +9,6 @@
             [ledger.domain.dispute :as dispute]
             [ledger.domain.statement :as statement]
             [ledger.domain.read :as read]
-            [ledger.domain.projections :as proj]
             [ledger.core.locks :as locks]
             [ledger.outbox.envelope :as envelope]
             [ledger.telemetry :as tel]))
@@ -31,6 +30,15 @@
   (if (retryable-decision? result)
     result
     (store/append-result! st (assoc payload :result result))))
+
+(defn- without-card-writes
+  "Keep the decision (idempotent event + outbox) but do not touch card facts
+   or projections — used when the card is missing or belongs to another account."
+  [decision]
+  (assoc decision
+         :facts-to-append []
+         :auth-patches []
+         :card-projection-patch {:held-delta 0 :open-balance-delta 0}))
 
 (defn- card-not-found-rejection
   []
@@ -99,7 +107,14 @@
         span (tel/start-span! tel "ledger.seed" span-attrs)
         t0 (System/nanoTime)]
     (try
-      (store/seed-customer! (:store service) seed)
+      (locks/with-account-lock
+        (:locks service)
+        account-id
+        (fn []
+          (when (store/get-account (:store service) account-id)
+            (throw (ex-info "account already exists"
+                            {:reason :account-already-exists :account-id account-id})))
+          (store/seed-customer! (:store service) seed)))
       (tel/end-span! tel span (assoc span-attrs :status :ok))
       :ok
       (catch Exception e
@@ -126,19 +141,20 @@
                 (if prior
                   prior
                   (let [account (store/get-account st account-id)
-                        card (store/get-card st card-id)
+                        card (card-valid-for-account? st card-id account-id)
                         decision (auth/decide-auth
                                   (assoc cmd
                                          :account account
                                          :card card
-                                         :prior-event-result nil))]
+                                         :prior-event-result nil))
+                        result (if card decision (without-card-writes decision))]
                     (store/append-auth-result!
                      st
                      {:event-id event-id
                       :account-id account-id
-                      :card-id card-id
-                      :result decision
-                      :outbox (envelope/for-auth event-id account-id decision)})))))))))))
+                      :card-id (when card card-id)
+                      :result result
+                      :outbox (envelope/for-auth event-id account-id result)})))))))))))
 
 (defn apply-clear!
   [service {:keys [event-id account-id card-id auth-id] :as cmd}]
@@ -188,10 +204,13 @@
                   (let [decision (if-not (card-valid-for-account? st card-id account-id)
                                    (card-not-found-rejection)
                                    (let [clear-fact (store/find-clear st card-id clear-id)
-                                         already-settled? (store/clear-already-settled? st card-id clear-id)]
+                                         already-settled? (store/clear-already-settled? st card-id clear-id)
+                                         clear-event (when (nil? clear-fact)
+                                                       (store/lookup-event st clear-id))]
                                      (settle/decide-settle
                                       (assoc cmd
                                              :clear-fact clear-fact
+                                             :clear-event clear-event
                                              :already-settled? already-settled?
                                              :prior-event-result nil))))]
                     (persist-or-retry
@@ -396,23 +415,15 @@
         dispute))))
 
 (defn- card->view
-  [st card]
-  (let [facts (store/card-facts st (:card-id card))]
-    {:card-id (:card-id card)
-     :credit-limit (:credit-limit card)
-     :held (:held card)
-     :open-balance (:open-balance card)
-     :available (proj/available (:credit-limit card) facts)
-     :status (:status card)
-     :last4 (:last4 card)
-     :token (:token card)}))
-
-(defn- card-id-for-auth-on-account
-  [st account-id auth-id]
-  (some (fn [card]
-          (when (seq (store/facts-for-auth st (:card-id card) auth-id))
-            (:card-id card)))
-        (store/list-cards-by-account st account-id)))
+  [_st card]
+  {:card-id (:card-id card)
+   :credit-limit (:credit-limit card)
+   :held (:held card)
+   :open-balance (:open-balance card)
+   :available (- (:credit-limit card) (or (:held card) 0) (or (:open-balance card) 0))
+   :status (:status card)
+   :last4 (:last4 card)
+   :token (:token card)})
 
 (defn get-customer-me
   [service customer-id]
@@ -465,6 +476,7 @@
 (defn get-transaction
   [service account-id auth-id]
   (when (store/get-account (:store service) account-id)
-    (when-let [card-id (card-id-for-auth-on-account (:store service) account-id auth-id)]
-      (read/build-transaction auth-id
-                              (store/facts-for-auth (:store service) card-id auth-id)))))
+    (some (fn [[_ facts]]
+            (when (seq (filter #(= auth-id (:auth-id %)) facts))
+              (read/build-transaction auth-id (facts-for-auth-id facts auth-id))))
+          (store/account-card-facts (:store service) account-id))))

@@ -33,14 +33,15 @@
       :else nil)))
 
 (defn- auth-ids-newest-first [facts]
-  (->> facts
-       (reduce (fn [acc f]
-                 (let [aid (:auth-id f)]
-                   (if (and aid (not (contains? (set acc) aid)))
-                     (conj acc aid)
-                     acc)))
-               [])
-       reverse))
+  (-> (reduce (fn [{:keys [ids seen] :as acc} f]
+                (let [aid (:auth-id f)]
+                  (if (and aid (not (contains? seen aid)))
+                    {:ids (conj ids aid) :seen (conj seen aid)}
+                    acc)))
+              {:ids [] :seen #{}}
+              facts)
+      :ids
+      reverse))
 
 (defn- page-coll [coll {:keys [limit offset]}]
   (cond->> coll
@@ -73,6 +74,13 @@
   (if (= :cleared (:fact-type fact))
     (assoc fact :card-id card-id)
     fact))
+
+(defn- card-write?
+  [{:keys [facts-to-append auth-patches card-projection-patch]}]
+  (or (seq facts-to-append)
+      (seq auth-patches)
+      (not (zero? (or (:held-delta card-projection-patch) 0)))
+      (not (zero? (or (:open-balance-delta card-projection-patch) 0)))))
 
 (defn- facts-tied-to-auth [facts auth-id]
   (let [clear-id (:clear-id (some #(when (and (= auth-id (:auth-id %))
@@ -124,9 +132,10 @@
         (get-in @state [:events event-id]))
 
       (find-auth [_ card-id auth-id]
-        (find-fact (get-in @state [:facts card-id] [])
-                   #(and (= :authorized (:fact-type %))
-                         (= auth-id (:auth-id %)))))
+        (let [tied (filter #(= auth-id (:auth-id %))
+                           (get-in @state [:facts card-id] []))]
+          (or (find-fact tied #(= :authorized (:fact-type %)))
+              (first tied))))
 
       (find-open-auth [this card-id auth-id]
         (let [f (p/find-auth this card-id auth-id)]
@@ -157,16 +166,18 @@
                                              (map :card-id)))
                              held-delta (get-in result [:card-projection-patch :held-delta] 0)
                              open-balance-delta (get-in result [:card-projection-patch :open-balance-delta] 0)
-                             st (reduce (fn [st* cid]
-                                          (let [existing (get-in st* [:facts cid] [])
-                                                patched (apply-auth-patches existing (:auth-patches result))
-                                                facts (vec (concat patched (:facts-to-append result)))]
-                                            (-> st*
-                                                (assoc-in [:facts cid] facts)
-                                                (update-in [:cards cid :held] #(+ (or % 0) held-delta))
-                                                (update-in [:cards cid :open-balance] #(+ (or % 0) open-balance-delta)))))
-                                        st
-                                        card-ids)
+                             st (if-not (card-write? result)
+                                  st
+                                  (reduce (fn [st* cid]
+                                            (let [existing (get-in st* [:facts cid] [])
+                                                  patched (apply-auth-patches existing (:auth-patches result))
+                                                  facts (vec (concat patched (:facts-to-append result)))]
+                                              (-> st*
+                                                  (assoc-in [:facts cid] facts)
+                                                  (update-in [:cards cid :held] #(+ (or % 0) held-delta))
+                                                  (update-in [:cards cid :open-balance] #(+ (or % 0) open-balance-delta)))))
+                                          st
+                                          card-ids))
                              ddelta (dispute-delta {:account-id account-id :card-id card-id} result)
                              st (if ddelta
                                   (update-in st [:disputes (:dispute-id ddelta)] merge ddelta)

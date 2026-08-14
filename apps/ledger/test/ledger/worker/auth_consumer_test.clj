@@ -1,6 +1,8 @@
 (ns ledger.worker.auth-consumer-test
   (:require [clojure.test :refer [deftest is]]
             [ledger.core.service :as svc]
+            [ledger.store.memory :as mem]
+            [ledger.store.protocol :as store]
             [ledger.telemetry :as tel]
             [ledger.telemetry.atom-store :as atom-store]
             [ledger.worker.auth-consumer :as c])
@@ -70,7 +72,7 @@
         record (ConsumerRecord. "ledger.auth.requested" 0 42 "key"
                                 "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\"}")]
     (with-redefs [svc/apply-auth! (fn [_ _] (throw (ex-info "boom" {})))]
-      (is (false? (c/process-record! service record))))))
+      (is (= :transient (c/process-record! service record))))))
 
 (deftest process-record-declines-on-poison-parse
   (let [record (ConsumerRecord. "ledger.auth.requested" 0 42 "key" "not-json{{{")]
@@ -113,8 +115,16 @@
   (is (true? (c/retryable-rejection? {:outcome :rejected :reason :auth-not-found})))
   (is (true? (c/retryable-rejection? {:outcome :rejected :reason :clear-not-found})))
   (is (false? (c/retryable-rejection? {:outcome :rejected :reason :amount-mismatch})))
+  (is (false? (c/retryable-rejection? {:outcome :rejected :reason :auth-not-open})))
+  (is (false? (c/retryable-rejection? {:outcome :rejected :reason :clear-rejected})))
   (is (false? (c/retryable-rejection? {:outcome :cleared})))
   (is (false? (c/retryable-rejection? {:outcome :authorized}))))
+
+(deftest success-outcome-commits-terminal-clear-rejected
+  (is (true? (c/success-outcome? "ledger.settle.requested"
+                                 {:outcome :rejected :reason :clear-rejected})))
+  (is (false? (c/success-outcome? "ledger.settle.requested"
+                                  {:outcome :rejected :reason :clear-not-found}))))
 
 (deftest process-record-does-not-commit-retryable-rejected
   (let [record (ConsumerRecord. "ledger.clear.requested" 0 1 "a1"
@@ -127,6 +137,16 @@
                                 "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}")]
     (with-redefs [svc/apply-clear! (fn [_ _] {:outcome :rejected :reason :amount-mismatch})]
       (is (true? (c/process-record! {:store :fake} record))))))
+
+(deftest process-record-blank-clear-event-id-is-not-success
+  (let [store (mem/create-store)
+        service (svc/create-service store)
+        _ (svc/seed! service {:customer-id "c1" :account-id "a1" :billing-day 5
+                              :cards [{:card-id "card-1" :credit-limit 3000 :last4 "1" :token "t"}]})
+        record (ConsumerRecord. "ledger.clear.requested" 0 1 "a1"
+                                "{\"eventId\":\"\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}")]
+    (is (not (true? (c/process-record! service record))))
+    (is (nil? (store/lookup-event store "")))))
 
 (deftest process-record-retryable-increments-counter
   (let [tel-store (atom-store/create)
@@ -273,6 +293,25 @@
     (is (= :retryable (wrapped r)))
     (is (nil? (get-in @poison [["ledger.clear.requested" 0] :count])))))
 
+(deftest wrap-process-fn-transient-does-not-count-or-skip
+  (let [poison (volatile! {})
+        r (ConsumerRecord. "ledger.auth.requested" 0 7 "k" "{}")
+        wrapped (c/wrap-process-fn (constantly :transient) poison 2)]
+    (is (= :transient (wrapped r)))
+    (is (= :transient (wrapped r)))
+    (dotimes [_ 20] (wrapped r))
+    (is (nil? (get-in @poison [["ledger.auth.requested" 0] :count])))))
+
+(deftest wrap-process-fn-apply-throw-never-poison-skips
+  (let [poison (volatile! {})
+        r (ConsumerRecord. "ledger.auth.requested" 0 42 "k"
+                           "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\"}")
+        wrapped (c/wrap-process-fn #(c/process-record! {:store :fake} %) poison 20)]
+    (with-redefs [svc/apply-auth! (fn [_ _] (throw (ex-info "boom" {})))]
+      (dotimes [_ 20]
+        (is (= :transient (wrapped r))))
+      (is (nil? (get-in @poison [["ledger.auth.requested" 0] :count]))))))
+
 (deftest process-batch-nil-when-all-ok
   (let [committed (atom [])]
     (is (nil? (c/process-batch! (constantly true)
@@ -329,14 +368,32 @@
       (is (not (re-find #" ok " out0)))
       (is (re-find #" ok " out1)))))
 
-(deftest process-record-always-prints-retryable
+(deftest process-record-samples-retryable-by-offset
   (with-redefs [svc/apply-clear! (fn [_ _] {:outcome :rejected :reason :auth-not-found})
-                c/log-every (constantly 1000)]
-    (let [out (with-out-str
-                (c/process-record! {:store :fake}
-                                   (ConsumerRecord. "ledger.clear.requested" 0 0 "a1"
-                                                    "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}")))]
-      (is (re-find #"retryable" out)))))
+                c/log-every (constantly 2)]
+    (let [json "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}"
+          out0 (with-out-str
+                 (c/process-record! {:store :fake}
+                                    (ConsumerRecord. "ledger.clear.requested" 0 0 "a1" json)))
+          out1 (with-out-str
+                 (c/process-record! {:store :fake}
+                                    (ConsumerRecord. "ledger.clear.requested" 0 1 "a1" json)))]
+      (is (not (re-find #"retryable" out0)))
+      (is (re-find #"retryable" out1)))))
+
+(deftest process-record-retryable-always-increments-when-sampled-off
+  (let [tel-store (atom-store/create)]
+    (try
+      (tel/set-current! tel-store)
+      (with-redefs [svc/apply-clear! (fn [_ _] {:outcome :rejected :reason :auth-not-found})
+                    c/log-every (constantly 1000)]
+        (c/process-record! {:store :fake}
+                           (ConsumerRecord. "ledger.clear.requested" 0 0 "a1"
+                                            "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}"))
+        (is (= 1 (get-in (atom-store/counters tel-store)
+                         ["ledger_worker_retries_total" {:reason "auth-not-found"}]))))
+      (finally
+        (tel/reset-current!)))))
 
 (deftest process-record-always-prints-error
   (with-redefs [svc/apply-auth! (fn [_ _] (throw (ex-info "boom" {})))

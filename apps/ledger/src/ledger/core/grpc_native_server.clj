@@ -310,8 +310,13 @@
   [service]
   (proxy [LedgerCoreGrpc$LedgerCoreImplBase] []
     (seed [request responseObserver]
-      (svc/seed! service (seed-request->domain request))
-      (respond! responseObserver (-> (SeedResponse/newBuilder) (.setOk true) (.build))))
+      (try
+        (svc/seed! service (seed-request->domain request))
+        (respond! responseObserver (-> (SeedResponse/newBuilder) (.setOk true) (.build)))
+        (catch Exception e
+          (if (= :account-already-exists (:reason (ex-data e)))
+            (fail! responseObserver Status/ALREADY_EXISTS "account already exists")
+            (throw e)))))
 
     (applyAuth [request responseObserver]
       (respond-write! responseObserver
