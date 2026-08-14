@@ -35,6 +35,6 @@ describe('HttpExceptionFilter', () => {
     const { host, response } = hostWithResponse();
     filter.catch(new Error('boom'), host);
     expect(response.status).toHaveBeenCalledWith(500);
-    expect(response.json).toHaveBeenCalledWith({ error: 'boom' });
+    expect(response.json).toHaveBeenCalledWith({ error: 'internal error' });
   });
 });

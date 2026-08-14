@@ -55,6 +55,22 @@
       (is (nil? (p/find-open-auth s "card-1" "e-auth")))
       (is (= :cleared (:fact-type cleared))))))
 
+(deftest find-auth-returns-cleared-status
+  (let [s (mem/create-store)]
+    (p/seed-customer! s {:customer-id "c1" :account-id "acc-1" :billing-day 5
+                         :cards [{:card-id "card-1" :credit-limit 5000 :last4 "1" :token "t"}]})
+    (p/append-result! s {:event-id "e-a" :account-id "acc-1" :card-id "card-1"
+                         :result {:outcome :authorized :auth-id "e-a"
+                                  :facts-to-append [{:fact-type :authorized :auth-id "e-a" :amount 100 :status :open}]
+                                  :card-projection-patch {:held-delta 100}}})
+    (p/append-result! s {:event-id "e-c" :account-id "acc-1" :card-id "card-1"
+                         :result {:outcome :cleared :auth-id "e-a"
+                                  :facts-to-append [{:fact-type :cleared :auth-id "e-a" :clear-id "e-c" :amount 100}]
+                                  :auth-patches [{:auth-id "e-a" :status :cleared}]
+                                  :card-projection-patch {:held-delta -100 :open-balance-delta 100}}})
+    (is (= :cleared (:status (p/find-auth s "card-1" "e-a"))))
+    (is (nil? (p/find-open-auth s "card-1" "e-a")))))
+
 (deftest lifecycle-expire-releases-held
   (let [s (seed-store)
         _ (p/append-result! s {:event-id "e-auth" :account-id "acc-1" :card-id "card-1"
@@ -135,6 +151,16 @@
     (is (= ["e-auth-1"] (p/list-auth-ids-for-account s "acc-1" {:limit 1 :offset 1})))
     (is (= ["e-auth-2" "e-auth-1"]
            (p/list-auth-ids-for-account s "acc-1" {:status :authorized})))))
+
+(deftest account-card-facts-after-two-auths
+  (let [s (seed-store)
+        _ (p/append-result! s {:event-id "e-auth-1" :account-id "acc-1" :card-id "card-1"
+                               :result (auth/decide-auth (auth-ctx s "e-auth-1"))})
+        _ (p/append-result! s {:event-id "e-auth-2" :account-id "acc-1" :card-id "card-1"
+                               :result (auth/decide-auth (assoc (auth-ctx s "e-auth-2")
+                                                                :amount 500))})
+        by-card (p/account-card-facts s "acc-1")]
+    (is (>= (count (get by-card "card-1")) 2))))
 
 (deftest facts-for-auth-timeline
   (let [s (seed-store)
@@ -298,3 +324,16 @@
     (p/append-result! s {:event-id "e-b" :account-id "acc-1" :card-id "card-1" :result d2
                          :outbox {:topic "ledger.auth.outcome" :payload "b" :event-id "e-b"}})
     (is (= ["e-a" "e-b"] (mapv :event-id (p/list-pending-outbox s))))))
+
+(deftest list-pending-outbox-respects-limit
+  (let [s (seed-store)
+        d1 (auth/decide-auth (auth-ctx s "e-a"))
+        d2 (auth/decide-auth (assoc (auth-ctx s "e-b") :event-id "e-b" :auth-id "e-b"))
+        d3 (auth/decide-auth (assoc (auth-ctx s "e-c") :event-id "e-c" :auth-id "e-c"))]
+    (p/append-result! s {:event-id "e-a" :account-id "acc-1" :card-id "card-1" :result d1
+                         :outbox {:topic "ledger.auth.outcome" :payload "a" :event-id "e-a"}})
+    (p/append-result! s {:event-id "e-b" :account-id "acc-1" :card-id "card-1" :result d2
+                         :outbox {:topic "ledger.auth.outcome" :payload "b" :event-id "e-b"}})
+    (p/append-result! s {:event-id "e-c" :account-id "acc-1" :card-id "card-1" :result d3
+                         :outbox {:topic "ledger.auth.outcome" :payload "c" :event-id "e-c"}})
+    (is (= 2 (count (p/list-pending-outbox s 2))))))

@@ -14,6 +14,12 @@
                 :cards [{:card-id "card-1" :credit-limit 3000 :last4 "9999" :token "t"}]})
   {:store store :service s}))
 
+(deftest apply-auth-blank-event-id-rejected
+  (let [{:keys [service]} (seed-service)
+        r (svc/apply-auth! service {:event-id "" :account-id "a1" :card-id "card-1"
+                                    :amount 100 :currency "BRL"})]
+    (is (= :missing-event-id (:reason r)))))
+
 (deftest apply-auth-through-service
   (let [store (mem/create-store)
         s (svc/create-service store)
@@ -119,6 +125,46 @@
     (is (= 0 (:held card)))
     (is (= 1000 (:open-balance card)))
     (is (true? (store/clear-already-settled? store "card-1" "e-clear")))))
+
+(deftest settle-before-clear-is-not-stored
+  (let [{:keys [store service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL"})
+        r (svc/apply-settle! service {:event-id "e-settle" :account-id "a1" :card-id "card-1"
+                                      :clear-id "e-clear"})]
+    (is (= :rejected (:outcome r)))
+    (is (= :clear-not-found (:reason r)))
+    (is (nil? (store/lookup-event store "e-settle")))))
+
+(deftest settle-redeliver-after-clear-succeeds
+  (let [{:keys [store service]} (seed-service)
+        cmd {:event-id "e-settle" :account-id "a1" :card-id "card-1" :clear-id "e-clear"}
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL"})
+        _ (svc/apply-settle! service cmd)
+        _ (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})
+        r (svc/apply-settle! service cmd)]
+    (is (= :settled (:outcome r)))
+    (is (some? (store/lookup-event store "e-settle")))))
+
+(deftest clear-before-auth-is-not-stored
+  (let [{:keys [store service]} (seed-service)
+        r (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})]
+    (is (= :auth-not-found (:reason r)))
+    (is (nil? (store/lookup-event store "e-clear")))))
+
+(deftest second-clear-is-auth-not-open-and-stored
+  (let [{:keys [store service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL"})
+        _ (svc/apply-clear! service {:event-id "e-clear" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})
+        r (svc/apply-clear! service {:event-id "e-clear-2" :account-id "a1" :card-id "card-1"
+                                     :auth-id "e-auth" :amount 1000 :currency "BRL"})]
+    (is (= :auth-not-open (:reason r)))
+    (is (some? (store/lookup-event store "e-clear-2")))))
 
 (deftest auth-expire-through-service
   (let [{:keys [store service]} (seed-service)
@@ -230,6 +276,17 @@
     (is (= "e-clear" (:clear-id tx)))
     (is (nil? (svc/get-transaction service "a1" "missing")))
     (is (nil? (svc/list-transactions service "missing" {})))))
+
+(deftest list-transactions-two-auths
+  (let [{:keys [service]} (seed-service)
+        _ (svc/apply-auth! service {:event-id "e-auth-1" :account-id "a1" :card-id "card-1"
+                                    :amount 1000 :currency "BRL" :merchant {:name "Shop"}})
+        _ (svc/apply-auth! service {:event-id "e-auth-2" :account-id "a1" :card-id "card-1"
+                                    :amount 500 :currency "BRL" :merchant {:name "Shop"}})
+        txs (svc/list-transactions service "a1" {})]
+    (is (= 2 (count txs)))
+    (is (= ["e-auth-2" "e-auth-1"] (mapv :auth-id txs)))
+    (is (= #{:authorized} (set (map :status txs))))))
 
 (deftest record-payment-through-service
   (let [{:keys [store service]} (seed-service)

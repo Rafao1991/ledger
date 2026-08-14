@@ -2,14 +2,17 @@ FROM node:24-bookworm AS build
 
 ARG PROTOC_VERSION=35.0
 
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends curl unzip ca-certificates \
+ARG TARGETARCH
+RUN set -eux; \
+  case "${TARGETARCH}" in \
+    amd64) PROTOC_ZIP=linux-x86_64 ;; \
+    arm64) PROTOC_ZIP=linux-aarch_64 ;; \
+    *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+  esac; \
+  apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
-  && curl -fsSL \
-  "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" \
-  -o /tmp/protoc.zip \
-  && unzip -q /tmp/protoc.zip -d /usr/local \
-  && rm /tmp/protoc.zip
+  && curl -fsSL "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-${PROTOC_ZIP}.zip" -o /tmp/protoc.zip \
+  && unzip -q /tmp/protoc.zip -d /usr/local && rm /tmp/protoc.zip
 
 WORKDIR /workspace
 COPY proto ./proto

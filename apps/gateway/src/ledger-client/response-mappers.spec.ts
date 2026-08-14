@@ -94,6 +94,42 @@ describe('response-mappers', () => {
     });
   });
 
+  it('maps undefined held and amount to 0', () => {
+    expect(
+      mapCard({
+        cardId: 'card-1',
+        creditLimit: 3000,
+        held: undefined,
+        openBalance: 1000,
+        available: 2000,
+        status: 'active',
+        last4: '4242',
+        token: 'tok',
+      } as unknown as Parameters<typeof mapCard>[0]).held,
+    ).toBe(0);
+    expect(
+      mapTransaction({
+        authId: 'e-auth',
+        status: 'authorized',
+        amount: undefined,
+        timeline: [],
+        clearId: '',
+        settlementId: '',
+      } as unknown as Parameters<typeof mapTransaction>[0]).amount,
+    ).toBe(0);
+  });
+
+  it('keeps timeline and dispute amount 0', () => {
+    expect(mapTransaction({
+      authId: 'a', status: 'expired', amount: 0,
+      timeline: [{ type: 'expired', at: 'e', amount: 0 }],
+      clearId: '', settlementId: '',
+    }).timeline).toEqual([{ type: 'expired', at: 'e', amount: 0 }]);
+    expect(mapDispute({
+      disputeId: 'd', accountId: 'a', cardId: 'c', clearId: 'cl', authId: 'au', amount: 0, status: 'open',
+    }).amount).toBe(0);
+  });
+
   it('maps a dispute, omitting absent optional fields', () => {
     expect(
       mapDispute({ disputeId: 'd1', accountId: 'a1', cardId: 'card-1', clearId: 'e-clear', authId: '', amount: 1000, status: 'opened' }),

@@ -79,8 +79,11 @@ lag_sum() {
   prom_query 'sum(ledger_consumer_lag)'
 }
 
+PROM_RANGE_MIN=$(( MEASURE_TIMEOUT_SEC / 60 ))
+if (( PROM_RANGE_MIN < 5 )); then PROM_RANGE_MIN=5; fi
+
 q_p() { # $1 metric $2 quantile $3 extra matcher
-  prom_query "histogram_quantile($2, sum(rate(${1}_bucket${3}[5m])) by (le))"
+  prom_query "histogram_quantile($2, sum(increase(${1}_bucket${3}[${PROM_RANGE_MIN}m])) by (le))"
 }
 
 deadline=$((SECONDS + MEASURE_TIMEOUT_SEC))

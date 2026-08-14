@@ -3,7 +3,8 @@
             [ledger.core.service :as svc]
             [ledger.outbox.publisher :as pub]
             [ledger.store.memory :as mem]
-            [ledger.store.protocol :as p]))
+            [ledger.store.protocol :as p])
+  (:import (org.apache.kafka.clients.producer ProducerConfig)))
 
 (defn- seeded-with-auth []
   (let [store (mem/create-store)
@@ -32,3 +33,14 @@
     (is (= 0 (:published result)))
     (is (= 1 (:failed result)))
     (is (= 1 (count (p/list-pending-outbox store))))))
+
+(deftest outbox-batch-defaults-and-parses
+  (is (= 100 (pub/outbox-batch nil)))
+  (is (= 100 (pub/outbox-batch "")))
+  (is (= 100 (pub/outbox-batch "0")))
+  (is (= 100 (pub/outbox-batch "nope")))
+  (is (= 50 (pub/outbox-batch "50"))))
+
+(deftest producer-props-sets-linger-ms
+  (is (= "20" (get (pub/producer-props "localhost:9092")
+                   ProducerConfig/LINGER_MS_CONFIG))))

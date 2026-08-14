@@ -1,6 +1,6 @@
 import { BadRequestException, HttpException, Inject, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { ClientGrpc } from '@nestjs/microservices';
-import { firstValueFrom, Observable } from 'rxjs';
+import { firstValueFrom, Observable, timeout, TimeoutError } from 'rxjs';
 import {
   DisputeActionResponse,
   GetAccountResponse,
@@ -30,7 +30,9 @@ interface GrpcError {
 }
 
 const GRPC_STATUS_INVALID_ARGUMENT = 3;
+const GRPC_STATUS_DEADLINE_EXCEEDED = 4;
 const GRPC_STATUS_NOT_FOUND = 5;
+const GRPC_STATUS_UNAVAILABLE = 14;
 
 @Injectable()
 export class LedgerClientService implements OnModuleInit {
@@ -44,14 +46,20 @@ export class LedgerClientService implements OnModuleInit {
 
   private async call<T>(observable$: Observable<T>): Promise<T> {
     try {
-      return await firstValueFrom(observable$);
+      return await firstValueFrom(observable$.pipe(timeout(5000)));
     } catch (error) {
+      if (error instanceof TimeoutError) {
+        throw new HttpException('core unavailable', 503);
+      }
       const grpcError = error as GrpcError;
       if (grpcError?.code === GRPC_STATUS_NOT_FOUND) {
         throw new NotFoundException('not found');
       }
       if (grpcError?.code === GRPC_STATUS_INVALID_ARGUMENT) {
         throw new BadRequestException(grpcError.details ?? 'invalid argument');
+      }
+      if (grpcError?.code === GRPC_STATUS_UNAVAILABLE || grpcError?.code === GRPC_STATUS_DEADLINE_EXCEEDED) {
+        throw new HttpException('core unavailable', 503);
       }
       throw new HttpException('core request failed', 502);
     }

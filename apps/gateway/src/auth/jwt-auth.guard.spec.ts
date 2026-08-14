@@ -21,7 +21,7 @@ describe('JwtAuthGuard', () => {
   });
 
   function sign(payload: Record<string, unknown>): string {
-    return jwtService.sign(payload, { secret: TEST_SECRET, algorithm: 'HS256' });
+    return jwtService.sign(payload, { secret: TEST_SECRET, algorithm: 'HS256', expiresIn: '24h' });
   }
 
   it('accepts a valid bearer token and normalizes claims', () => {
@@ -57,6 +57,16 @@ describe('JwtAuthGuard', () => {
 
   it('rejects a token signed with the wrong secret', () => {
     const token = jwtService.sign({ sub: 'cust-1' }, { secret: 'other-secret', algorithm: 'HS256' });
+    expect(() => guard.canActivate(contextWithHeader(`Bearer ${token}`))).toThrow(UnauthorizedException);
+  });
+
+  it('rejects a token without sub', () => {
+    const token = jwtService.sign({ account_id: 'acc-1', roles: ['customer'] }, { secret: TEST_SECRET, algorithm: 'HS256', expiresIn: '24h' });
+    expect(() => guard.canActivate(contextWithHeader(`Bearer ${token}`))).toThrow(UnauthorizedException);
+  });
+
+  it('rejects a token without exp', () => {
+    const token = jwtService.sign({ sub: 'cust-1', account_id: 'acc-1', roles: ['customer'] }, { secret: TEST_SECRET, algorithm: 'HS256' });
     expect(() => guard.canActivate(contextWithHeader(`Bearer ${token}`))).toThrow(UnauthorizedException);
   });
 });

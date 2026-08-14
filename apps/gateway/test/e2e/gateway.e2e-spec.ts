@@ -105,7 +105,7 @@ async function seedAndClear(grpcUrl: string, authId: string, clearId: string): P
 
 function bearerToken(sub: string, accountId: string, roles: string): string {
   const jwtService = new JwtService();
-  const token = jwtService.sign({ sub, account_id: accountId, roles: roles.split(',') }, { secret: TEST_SECRET, algorithm: 'HS256' });
+  const token = jwtService.sign({ sub, account_id: accountId, roles: roles.split(',') }, { secret: TEST_SECRET, algorithm: 'HS256', expiresIn: '24h' });
   return `Bearer ${token}`;
 }
 
@@ -160,11 +160,13 @@ describe('Gateway e2e (real apps/ledger gRPC server)', () => {
     const cards = await request(app.getHttpServer()).get('/v1/cards').set('Authorization', auth);
     expect(cards.status).toBe(200);
     expect(cards.body.cards[0].card_id).toBe('card-1');
+    expect(typeof cards.body.cards[0].credit_limit).toBe('number');
 
     const tx = await request(app.getHttpServer()).get(`/v1/transactions/${authId}`).set('Authorization', auth);
     expect(tx.status).toBe(200);
     expect(tx.body.auth_id).toBe(authId);
     expect(tx.body.status).toBe('cleared');
+    expect(tx.body.amount).toEqual(expect.any(Number));
   });
 
   it('records a payment, opens+accepts a dispute, then lists statements after Core close', async () => {

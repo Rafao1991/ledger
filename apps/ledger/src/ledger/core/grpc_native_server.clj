@@ -186,7 +186,7 @@
    (cond-> (-> (TransactionView/newBuilder)
                (.setAuthId auth-id)
                (.setStatus (name status))
-               (.setAmount amount)
+               (.setAmount (long (or amount 0)))
                (.addAllTimeline (mapv timeline-entry->response timeline)))
      clear-id (.setClearId clear-id)
      settlement-id (.setSettlementId settlement-id))))
@@ -314,24 +314,24 @@
       (respond! responseObserver (-> (SeedResponse/newBuilder) (.setOk true) (.build))))
 
     (applyAuth [request responseObserver]
-      (respond! responseObserver
-                (auth-result->response
-                 (svc/apply-auth! service (apply-auth-request->domain request)))))
+      (respond-write! responseObserver
+                      (svc/apply-auth! service (apply-auth-request->domain request))
+                      auth-result->response))
 
     (applyClear [request responseObserver]
-      (respond! responseObserver
-                (clear-result->response
-                 (svc/apply-clear! service (apply-clear-request->domain request)))))
+      (respond-write! responseObserver
+                      (svc/apply-clear! service (apply-clear-request->domain request))
+                      clear-result->response))
 
     (applySettle [request responseObserver]
-      (respond! responseObserver
-                (settle-result->response
-                 (svc/apply-settle! service (apply-settle-request->domain request)))))
+      (respond-write! responseObserver
+                      (svc/apply-settle! service (apply-settle-request->domain request))
+                      settle-result->response))
 
     (applyExpire [request responseObserver]
-      (respond! responseObserver
-                (expire-result->response
-                 (svc/apply-expire! service (apply-expire-request->domain request)))))
+      (respond-write! responseObserver
+                      (svc/apply-expire! service (apply-expire-request->domain request))
+                      expire-result->response))
 
     (getCustomer [request responseObserver]
       (if-let [me (svc/get-customer-me service (.getCustomerId request))]

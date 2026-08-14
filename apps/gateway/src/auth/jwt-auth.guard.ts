@@ -43,8 +43,17 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('invalid token');
     }
 
+    const sub = payload.sub;
+    const exp = payload.exp;
+    if (typeof sub !== 'string' || sub.length === 0) {
+      throw new UnauthorizedException('invalid token');
+    }
+    if (typeof exp !== 'number') {
+      throw new UnauthorizedException('invalid token');
+    }
+
     request.claims = {
-      customerId: String(payload.sub),
+      customerId: sub,
       accountId: payload.account_id != null ? String(payload.account_id) : undefined,
       roles: normalizeRoles(payload.roles),
     };

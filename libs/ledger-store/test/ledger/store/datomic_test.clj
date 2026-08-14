@@ -66,6 +66,20 @@
         (is (= :settled (:outcome settle-result)))
         (is (true? (p/clear-already-settled? store "card-1" "e-clear")))))))
 
+(deftest find-auth-returns-cleared-status
+  (let [s (seed-store (fresh-store "find-auth-1"))]
+    (p/append-result! s {:event-id "e-a" :account-id "acc-1" :card-id "card-1"
+                         :result {:outcome :authorized :auth-id "e-a"
+                                  :facts-to-append [{:fact-type :authorized :auth-id "e-a" :amount 100 :status :open}]
+                                  :card-projection-patch {:held-delta 100}}})
+    (p/append-result! s {:event-id "e-c" :account-id "acc-1" :card-id "card-1"
+                         :result {:outcome :cleared :auth-id "e-a"
+                                  :facts-to-append [{:fact-type :cleared :auth-id "e-a" :clear-id "e-c" :amount 100}]
+                                  :auth-patches [{:auth-id "e-a" :status :cleared}]
+                                  :card-projection-patch {:held-delta -100 :open-balance-delta 100}}})
+    (is (= :cleared (:status (p/find-auth s "card-1" "e-a"))))
+    (is (nil? (p/find-open-auth s "card-1" "e-a")))))
+
 (deftest datomic-lifecycle-clear-idempotent-by-event-id
   (let [store (seed-store (fresh-store "03"))
         _ (p/append-result! store {:event-id "e-auth" :account-id "acc-1" :card-id "card-1"
@@ -114,6 +128,16 @@
     (is (= ["e-auth-1"] (p/list-auth-ids-for-account store "acc-1" {:limit 1 :offset 1})))
     (is (= ["e-auth-2" "e-auth-1"]
            (p/list-auth-ids-for-account store "acc-1" {:status :authorized})))))
+
+(deftest datomic-account-card-facts-after-two-auths
+  (let [store (seed-store (fresh-store "acf-1"))
+        _ (p/append-result! store {:event-id "e-auth-1" :account-id "acc-1" :card-id "card-1"
+                                    :result (auth/decide-auth (auth-ctx store "e-auth-1"))})
+        _ (p/append-result! store {:event-id "e-auth-2" :account-id "acc-1" :card-id "card-1"
+                                    :result (auth/decide-auth (assoc (auth-ctx store "e-auth-2")
+                                                                     :amount 500))})
+        by-card (p/account-card-facts store "acc-1")]
+    (is (>= (count (get by-card "card-1")) 2))))
 
 (deftest datomic-facts-for-auth-timeline
   (let [store (seed-store (fresh-store "07"))

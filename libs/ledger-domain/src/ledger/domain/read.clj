@@ -30,7 +30,7 @@
 (defn- derive-amount [facts auth-id]
   (some :amount
         (filter #(and (= auth-id (:auth-id %))
-                      (contains? #{:authorized :cleared :expired :voided} (:fact-type %)))
+                      (contains? #{:authorized :cleared :expired :voided :declined} (:fact-type %)))
                 facts)))
 
 (defn- fact->timeline-entry [fact]

@@ -235,6 +235,25 @@
        (sort-by :db/id)
        (map entity->fact)))
 
+(defn- list-pending-outbox-rows [db limit]
+  (let [ids (d/q '[:find ?id ?created
+                   :where
+                   [?e :outbox/status :pending]
+                   [?e :outbox/id ?id]
+                   [?e :outbox/created-at ?created]]
+                 db)
+        rows (->> ids
+                  (sort-by second)
+                  (map (fn [[id _]]
+                         (let [e (d/pull db '[*] [:outbox/id id])]
+                           {:id (:outbox/id e)
+                            :topic (:outbox/topic e)
+                            :payload (:outbox/payload e)
+                            :status (:outbox/status e)
+                            :created-at (:outbox/created-at e)
+                            :event-id (:outbox/event-id e)}))))]
+    (vec (if limit (take limit rows) rows))))
+
 (defn- make-store [conn]
   (reify p/FactStore
     (seed-customer! [_ {:keys [customer-id account-id billing-day cards]}]
@@ -282,7 +301,7 @@
       (event->result
        (d/pull (d/db conn) '[*] [:event/id event-id])))
 
-    (find-open-auth [_ card-id auth-id]
+    (find-auth [_ card-id auth-id]
       (pull-fact (d/db conn) card-id
                  '[:find (pull ?f [*]) .
                    :in $ ?card-id ?auth-id
@@ -290,9 +309,12 @@
                    [?c :card/id ?card-id]
                    [?f :fact/card ?c]
                    [?f :fact/type :authorized]
-                   [?f :fact/auth-id ?auth-id]
-                   [?f :fact/status :open]]
+                   [?f :fact/auth-id ?auth-id]]
                  auth-id))
+
+    (find-open-auth [this card-id auth-id]
+      (let [f (p/find-auth this card-id auth-id)]
+        (when (= :open (:status f)) f)))
 
     (find-clear [_ card-id clear-id]
       (pull-fact (d/db conn) card-id
@@ -405,6 +427,14 @@
                           (#(page-coll % {:limit limit :offset offset})))]
         (vec auth-ids)))
 
+    (account-card-facts [_ account-id]
+      (let [db (d/db conn)
+            card-ids (card-ids-for-account db account-id)]
+        (into {}
+              (map (fn [cid]
+                     [cid (vec (facts-for-cards-by-tx db [cid]))])
+                   card-ids))))
+
     (facts-for-auth [_ card-id auth-id]
       (vec (facts-tied-to-auth (card-facts-by-tx (d/db conn) card-id) auth-id)))
 
@@ -483,24 +513,10 @@
       statement-map)
 
     (list-pending-outbox [_]
-      (let [db (d/db conn)
-            ids (d/q '[:find ?id ?created
-                       :where
-                       [?e :outbox/status :pending]
-                       [?e :outbox/id ?id]
-                       [?e :outbox/created-at ?created]]
-                     db)]
-        (->> ids
-             (sort-by second)
-             (map (fn [[id _]]
-                    (let [e (d/pull db '[*] [:outbox/id id])]
-                      {:id (:outbox/id e)
-                       :topic (:outbox/topic e)
-                       :payload (:outbox/payload e)
-                       :status (:outbox/status e)
-                       :created-at (:outbox/created-at e)
-                       :event-id (:outbox/event-id e)})))
-             vec)))
+      (list-pending-outbox-rows (d/db conn) nil))
+
+    (list-pending-outbox [_ limit]
+      (list-pending-outbox-rows (d/db conn) limit))
 
     (mark-outbox-published! [_ outbox-id]
       (when-let [eid (:db/id (d/pull (d/db conn) '[:db/id] [:outbox/id outbox-id]))]

@@ -27,6 +27,14 @@
            (base-ctx {:amount 6000
                       :card {:status :active :credit-limit 5000 :facts [] :account-id "acc-1"}}))]
     (is (= :declined (:outcome r)))
+    (is (= :insufficient-limit (:reason r)))
+    (is (= 6000 (:amount (first (:facts-to-append r)))))))
+
+(deftest declines-when-held-plus-open-leaves-no-room
+  (let [r (auth/decide-auth
+           (base-ctx {:amount 100
+                      :card {:status :active :credit-limit 5000 :held 4900
+                             :open-balance 100 :account-id "acc-1"}}))]
     (is (= :insufficient-limit (:reason r)))))
 
 (deftest declines-inactive-card

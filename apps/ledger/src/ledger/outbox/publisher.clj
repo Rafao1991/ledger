@@ -4,11 +4,17 @@
   (:import (org.apache.kafka.clients.producer KafkaProducer ProducerConfig ProducerRecord)
            (org.apache.kafka.common.serialization StringSerializer)))
 
+(defn outbox-batch
+  ([] (outbox-batch (System/getenv "OUTBOX_BATCH")))
+  ([s]
+   (let [n (try (some-> s not-empty Integer/parseInt) (catch Exception _ nil))]
+     (if (and n (pos? n)) n 100))))
+
 (defn publish-pending!
   "Drain pending outbox rows oldest-first. `send-fn` receives the row map.
   Stops at first failure so ordering is preserved."
   [fact-store send-fn]
-  (let [rows (store/list-pending-outbox fact-store)]
+  (let [rows (store/list-pending-outbox fact-store (outbox-batch))]
     (if (empty? rows)
       {:published 0 :failed 0}
       (let [tel (tel/current)
@@ -55,7 +61,8 @@
   {ProducerConfig/BOOTSTRAP_SERVERS_CONFIG bootstrap
    ProducerConfig/KEY_SERIALIZER_CLASS_CONFIG (.getName StringSerializer)
    ProducerConfig/VALUE_SERIALIZER_CLASS_CONFIG (.getName StringSerializer)
-   ProducerConfig/ACKS_CONFIG "all"})
+   ProducerConfig/ACKS_CONFIG "all"
+   ProducerConfig/LINGER_MS_CONFIG "20"})
 
 (defn make-producer [bootstrap]
   (KafkaProducer. (producer-props bootstrap)))

@@ -1,0 +1,58 @@
+{
+  "envelope": {
+    "host": "MacBook Pro M4",
+    "docker": {
+      "vcpu": 4,
+      "ramGiB": 16
+    }
+  },
+  "workload": {
+    "accounts": 10000,
+    "eventsPerAccount": 100,
+    "cycles": 1000000,
+    "kafkaMessages": 3000000
+  },
+  "simulator": {
+    "seed": {
+      "ok": 10000,
+      "fail": 0,
+      "wallMs": 33085.873458,
+      "p50Ms": 2.660167,
+      "p95Ms": 6.796708,
+      "p99Ms": 10.556833,
+      "accountsPerSec": 302.24379636506313
+    },
+    "publish": {
+      "wallMs": 39417.0165,
+      "authCount": 1000000,
+      "clearCount": 1000000,
+      "settleCount": 1000000
+    }
+  },
+  "observe": {
+    "lastNumericLag": 1871306,
+    "approxConsumedKafka": 1128694,
+    "peakRssMiB": 14359.367999999997,
+    "baselineRssMiB": 3789.344,
+    "gatewayHttp200UntilCrash": true,
+    "outcome": "aborted"
+  },
+  "failure": {
+    "kind": "disk_full",
+    "notJvmOom": true,
+    "kafka": "java.io.IOException: No space left on device writing /tmp/kafka-logs",
+    "datomic": "Terminating process - Could not write log; H2 90020 Database may be already in use",
+    "outbox": "UnknownServerException publishing ledger.auth.outcome after Kafka failure",
+    "containers": {
+      "kafka": "Exited (1)",
+      "datomic": "Exited (255)",
+      "outbox": "Exited (1)",
+      "core": "still running (healthy) after deps died"
+    }
+  },
+  "slo": {
+    "seed_success": true,
+    "lag_zero": false,
+    "note": "1M cycles did not drain. Kafka filled Docker VM disk (~14.4 GiB RSS; last lag 1.87M of 3M)."
+  }
+}

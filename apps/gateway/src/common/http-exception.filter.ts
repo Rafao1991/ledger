@@ -17,7 +17,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
       const message = Array.isArray(rawMessage) ? rawMessage.join(', ') : rawMessage;
       return [exception.getStatus(), message];
     }
-    const message = exception instanceof Error ? exception.message : 'internal error';
-    return [HttpStatus.INTERNAL_SERVER_ERROR, message];
+    if (exception instanceof Error) {
+      console.error(exception);
+    }
+    return [HttpStatus.INTERNAL_SERVER_ERROR, 'internal error'];
   }
 }

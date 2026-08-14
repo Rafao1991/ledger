@@ -19,6 +19,14 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      # Default image log.dirs is /tmp (filled the Docker VM on a 3M-msg burst).
+      # Named volume + retention: keep segments long enough to drain, then delete.
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_HOURS: "12"
+      KAFKA_LOG_SEGMENT_BYTES: "134217728"
+      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: "30000"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
 
   datomic:
     build:
@@ -38,7 +46,6 @@ services:
       start_period: 20s
 
   core:
-    platform: linux/amd64
     build:
       context: .
       dockerfile: apps/ledger/Dockerfile
@@ -58,7 +65,7 @@ services:
       OTEL_INSTRUMENTATION_GRPC_ENABLED: "false"
       OTEL_JAVA_GLOBAL_AUTOCONFIGURE_ENABLED: "true"
       OTEL_LOGS_EXPORTER: none
-      JAVA_TOOL_OPTIONS: "-javaagent:/otel/opentelemetry-javaagent.jar"
+      JAVA_TOOL_OPTIONS: "-Xmx4g -javaagent:/otel/opentelemetry-javaagent.jar"
     depends_on:
       kafka:
         condition: service_started
@@ -74,7 +81,6 @@ services:
       start_period: 60s
 
   outbox:
-    platform: linux/amd64
     build:
       context: .
       dockerfile: apps/ledger/Dockerfile
@@ -92,7 +98,7 @@ services:
       OTEL_INSTRUMENTATION_GRPC_ENABLED: "false"
       OTEL_JAVA_GLOBAL_AUTOCONFIGURE_ENABLED: "true"
       OTEL_LOGS_EXPORTER: none
-      JAVA_TOOL_OPTIONS: "-javaagent:/otel/opentelemetry-javaagent.jar"
+      JAVA_TOOL_OPTIONS: "-Xmx4g -javaagent:/otel/opentelemetry-javaagent.jar"
     command: [ "clojure", "-M:outbox" ]
     depends_on:
       kafka:
@@ -105,7 +111,6 @@ services:
         condition: service_started
 
   gateway:
-    platform: linux/amd64
     build:
       context: .
       dockerfile: apps/gateway/Dockerfile
@@ -159,6 +164,7 @@ services:
 
 volumes:
   datomic-data:
+  kafka-data:
 
 # Optional IdP (not required for Plan 03 — HS256 demo tokens are enough).
 # Start with: docker compose --profile oauth up -d

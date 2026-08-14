@@ -7,12 +7,13 @@
     :invalid-amount :account-not-found :card-not-found})
 
 (defn- decline
-  [auth-id reason]
+  [auth-id reason amount]
   {:outcome :declined
    :reason reason
    :auth-id auth-id
    :facts-to-append [{:fact-type :declined
                       :auth-id auth-id
+                      :amount amount
                       :reason reason}]
    :card-projection-patch {:held-delta 0}})
 
@@ -26,14 +27,17 @@
           limit (:credit-limit card)
           facts (:facts card)]
       (cond
-        (nil? account) (decline auth-id :account-not-found)
-        (nil? card) (decline auth-id :card-not-found)
-        (not= (:account-id card) account-id) (decline auth-id :card-not-found)
-        (not (money/valid-amount? amount)) (decline auth-id :invalid-amount)
-        (not= :active account-status) (decline auth-id :account-blocked)
-        (not= :active card-status) (decline auth-id :card-inactive)
-        (< (proj/available limit facts) amount)
-        (decline auth-id :insufficient-limit)
+        (nil? account) (decline auth-id :account-not-found amount)
+        (nil? card) (decline auth-id :card-not-found amount)
+        (not= (:account-id card) account-id) (decline auth-id :card-not-found amount)
+        (not (money/valid-amount? amount)) (decline auth-id :invalid-amount amount)
+        (not= :active account-status) (decline auth-id :account-blocked amount)
+        (not= :active card-status) (decline auth-id :card-inactive amount)
+        (< (if (contains? card :held)
+             (- limit (or (:held card) 0) (or (:open-balance card) 0))
+             (proj/available limit (or facts [])))
+           amount)
+        (decline auth-id :insufficient-limit amount)
         :else
         {:outcome :authorized
          :auth-id auth-id

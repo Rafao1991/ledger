@@ -157,6 +157,8 @@ Gerar stubs (opcional): `./scripts/gen-proto.sh`
 
 O consumer in-process mapeia tópicos → `ledger.core.service` (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Broker padrão: `localhost:9092` (`KAFKA_BOOTSTRAP`).
 
+- Retryable `:auth-not-found` / `:clear-not-found` **não** são persistidos; workers fazem seek e reaplicam.
+
 ### 3. Outbox (tópicos de outcome)
 
 Após cada apply mutante bem-sucedido (exceto seed), o Core enfileira uma linha de outbox na mesma transação do store. Um **container Outbox separado** drena linhas pendentes para tópicos Kafka de outcome:
@@ -231,6 +233,8 @@ export GATEWAY_JWT_SECRET=dev-secret
 TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
 # ops: TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub ops-1 --account-id a1 --roles ops)
 ```
+
+- Campos monetários no JSON do Gateway são números. JWT demo `exp` = 24h (`npm run mint-jwt`).
 
 | Papel | Resolução de `account_id` |
 | ----- | ------------------------- |
@@ -308,7 +312,7 @@ make compose-up
 
 Depois abra Jaeger (<http://localhost:16686>) e Prometheus (<http://localhost:9090>).
 
-**Cuidado:** `make compose-down` roda `docker compose down -v` e derruba o projeto compose **inteiro** (incluindo volumes Datomic).
+**Cuidado:** `make compose-down` roda `docker compose down -v` e derruba o projeto compose **inteiro** (incluindo volumes Datomic e Kafka). Logs do Kafka ficam em `kafka-data` (`log.dirs=/var/lib/kafka/data`, retention 12h) para um burst grande de `load-slo` não encher o `/tmp` do container.
 
 Controles de carga:
 
@@ -321,6 +325,8 @@ Controles de carga:
 | `CLEAR_LAG_MIN` / `CLEAR_LAG_MAX` | `0.05` / `0.40` | Lag virtual após auth (adimensional) |
 | `SETTLE_LAG_MIN` / `SETTLE_LAG_MAX` | `0.05` / `0.40` | Lag virtual após clear |
 | `LEDGER_WORKER_RETRY_BACKOFF_MS` | `50` | Sleep após seek no ingest |
+
+- `load-slo`: `LOG_EVERY` (padrão 1000); `CLEAR_LAG_MIN` pode ser `0`.
 
 Exemplo mais pesado: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh`
 

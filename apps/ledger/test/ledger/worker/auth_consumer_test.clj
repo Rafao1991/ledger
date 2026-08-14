@@ -120,7 +120,7 @@
   (let [record (ConsumerRecord. "ledger.clear.requested" 0 1 "a1"
                                 "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}")]
     (with-redefs [svc/apply-clear! (fn [_ _] {:outcome :rejected :reason :auth-not-found})]
-      (is (false? (c/process-record! {:store :fake} record))))))
+      (is (= :retryable (c/process-record! {:store :fake} record))))))
 
 (deftest process-record-commits-terminal-rejected
   (let [record (ConsumerRecord. "ledger.clear.requested" 0 1 "a1"
@@ -188,6 +188,25 @@
     (is (= #{[0 0] [1 0]}
            (set (map (fn [r] [(.partition r) (.offset r)]) @committed))))))
 
+(deftest process-assigned-batch-clear-before-settle-same-poll
+  (let [order (atom [])
+        clear (ConsumerRecord. "ledger.clear.requested" 0 0 "a1" "{}")
+        settle (ConsumerRecord. "ledger.settle.requested" 0 0 "a1" "{}")
+        process-fn (fn [r]
+                     (swap! order conj (.topic r))
+                     true)]
+    (c/process-assigned-batch! process-fn (fn [_]) [settle clear])
+    (is (= ["ledger.clear.requested" "ledger.settle.requested"] @order))))
+
+(deftest collect-commit-keeps-last-success-offset-plus-one
+  (let [acc (atom {})
+        r0 (ConsumerRecord. "ledger.auth.requested" 0 3 "a1" "{}")
+        commit-fn (c/collect-commit-fn acc)]
+    (commit-fn r0)
+    (let [[tp om] (first @acc)]
+      (is (= 0 (.partition tp)))
+      (is (= 4 (.offset om))))))
+
 (deftest process-batch-stops-at-first-failure
   (let [committed (atom [])
         records [:r1 :r2 :r3]
@@ -200,6 +219,59 @@
         failed (c/process-batch! process-fn commit-fn records)]
     (is (= [:r1] @committed))
     (is (= :r2 failed))))
+
+(deftest process-batch-stops-on-retryable-keyword
+  (let [committed (atom [])
+        failed (c/process-batch! (fn [r] (if (= r :r1) true :retryable))
+                                 #(swap! committed conj %)
+                                 [:r1 :r2])]
+    (is (= [:r1] @committed))
+    (is (= :r2 failed))))
+
+(deftest poison-seeks-defaults-to-20
+  (is (= 20 (c/poison-seeks nil)))
+  (is (= 20 (c/poison-seeks "")))
+  (is (= 20 (c/poison-seeks "0")))
+  (is (= 20 (c/poison-seeks "nope")))
+  (is (= 2 (c/poison-seeks "2"))))
+
+(deftest poison-tick-skips-after-n-same-offset
+  (let [k ["ledger.auth.requested" 0]
+        n (c/poison-seeks "2")]
+    (is (= 2 n))
+    (let [[s1 skip1] (c/poison-tick {} k 7 false n)
+          [s2 skip2] (c/poison-tick s1 k 7 false n)]
+      (is (false? skip1))
+      (is (true? skip2)))))
+
+(deftest poison-tick-ignores-retryable
+  (let [k ["t" 0]
+        [s1 _] (c/poison-tick {} k 1 false 20)
+        [s2 skip] (c/poison-tick s1 k 1 true 20)]
+    (is (false? skip))
+    (is (= 1 (get-in s2 [k :count])))))
+
+(deftest wrap-process-fn-skips-poison-after-n-and-counts
+  (let [tel-store (atom-store/create)
+        poison (volatile! {})
+        r (ConsumerRecord. "ledger.auth.requested" 0 7 "k" "{}")
+        wrapped (c/wrap-process-fn (constantly false) poison 2)]
+    (try
+      (tel/set-current! tel-store)
+      (is (false? (wrapped r)))
+      (is (true? (wrapped r)))
+      (is (= 1 (get-in (atom-store/counters tel-store)
+                       ["ledger_worker_poison_total" {:topic "ledger.auth.requested"}])))
+      (finally
+        (tel/reset-current!)))))
+
+(deftest wrap-process-fn-retryable-does-not-count-or-skip
+  (let [poison (volatile! {})
+        r (ConsumerRecord. "ledger.clear.requested" 0 1 "k" "{}")
+        wrapped (c/wrap-process-fn (constantly :retryable) poison 2)]
+    (is (= :retryable (wrapped r)))
+    (is (= :retryable (wrapped r)))
+    (is (nil? (get-in @poison [["ledger.clear.requested" 0] :count])))))
 
 (deftest process-batch-nil-when-all-ok
   (let [committed (atom [])]
@@ -235,3 +307,55 @@
     (is (some? ex))
     (is (re-find #"Kafka broker unreachable" (ex-message ex)))
     (is (= "127.0.0.1:1" (:kafka-bootstrap (ex-data ex))))))
+
+(deftest log-every-defaults
+  (is (= 1000 (c/log-every nil)))
+  (is (= 1000 (c/log-every "0")))
+  (is (= 1 (c/log-every "1")))
+  (is (= 1000 (c/log-every "nope"))))
+
+(def ^:private auth-json
+  "{\"eventId\":\"e1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"amount\":1000,\"currency\":\"BRL\"}")
+
+(deftest process-record-samples-ok-path-by-offset
+  (with-redefs [svc/apply-auth! (fn [_ _] {:outcome :authorized :auth-id "e1"})
+                c/log-every (constantly 2)]
+    (let [out0 (with-out-str
+                 (c/process-record! {:store :fake}
+                                    (ConsumerRecord. "ledger.auth.requested" 0 0 "key" auth-json)))
+          out1 (with-out-str
+                 (c/process-record! {:store :fake}
+                                    (ConsumerRecord. "ledger.auth.requested" 0 1 "key" auth-json)))]
+      (is (not (re-find #" ok " out0)))
+      (is (re-find #" ok " out1)))))
+
+(deftest process-record-always-prints-retryable
+  (with-redefs [svc/apply-clear! (fn [_ _] {:outcome :rejected :reason :auth-not-found})
+                c/log-every (constantly 1000)]
+    (let [out (with-out-str
+                (c/process-record! {:store :fake}
+                                   (ConsumerRecord. "ledger.clear.requested" 0 0 "a1"
+                                                    "{\"eventId\":\"e-c1\",\"accountId\":\"a1\",\"cardId\":\"card-1\",\"authId\":\"e1\",\"amount\":1000,\"currency\":\"BRL\"}")))]
+      (is (re-find #"retryable" out)))))
+
+(deftest process-record-always-prints-error
+  (with-redefs [svc/apply-auth! (fn [_ _] (throw (ex-info "boom" {})))
+                c/log-every (constantly 1000)]
+    (let [out (with-out-str
+                (c/process-record! {:store :fake}
+                                   (ConsumerRecord. "ledger.auth.requested" 0 0 "key" auth-json)))]
+      (is (re-find #"Process error" out)))))
+
+(deftest wrap-process-fn-always-prints-poison
+  (let [tel-store (atom-store/create)
+        poison (volatile! {})
+        r (ConsumerRecord. "ledger.auth.requested" 0 7 "k" "{}")
+        wrapped (c/wrap-process-fn (constantly false) poison 2)]
+    (try
+      (tel/set-current! tel-store)
+      (let [out (with-out-str
+                  (wrapped r)
+                  (wrapped r))]
+        (is (re-find #"poison" out)))
+      (finally
+        (tel/reset-current!)))))

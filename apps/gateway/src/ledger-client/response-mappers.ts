@@ -3,6 +3,10 @@ import { grpcRepeated } from '../common/grpc-repeated';
 type Json = Record<string, unknown>;
 
 const present = (v: string | undefined | null): v is string => v != null && v !== '';
+const n64 = (v: unknown): number => {
+  const n = Number(v ?? 0);
+  return Number.isFinite(n) ? n : 0;
+};
 
 export function mapCustomer(r: { customerId: string; accountId: string }): Json {
   return { customer_id: r.customerId, account_id: r.accountId };
@@ -20,7 +24,7 @@ export function mapAccount(r: {
     customer_id: r.customerId,
     billing_day: r.billingDay,
     status: r.status,
-    total_open_balance: r.totalOpenBalance,
+    total_open_balance: n64(r.totalOpenBalance),
   };
 }
 
@@ -36,10 +40,10 @@ export function mapCard(c: {
 }): Json {
   return {
     card_id: c.cardId,
-    credit_limit: c.creditLimit,
-    held: c.held,
-    open_balance: c.openBalance,
-    available: c.available,
+    credit_limit: n64(c.creditLimit),
+    held: n64(c.held),
+    open_balance: n64(c.openBalance),
+    available: n64(c.available),
     status: c.status,
     last4: c.last4,
     token: c.token,
@@ -49,7 +53,7 @@ export function mapCard(c: {
 export function mapTimelineEntry(t: { type: string; at: string; amount: number }): Json {
   const out: Json = { type: t.type };
   if (present(t.at)) out.at = t.at;
-  if (t.amount) out.amount = t.amount;
+  if (t.amount != null) out.amount = n64(t.amount);
   return out;
 }
 
@@ -64,7 +68,7 @@ export function mapTransaction(t: {
   const out: Json = {
     auth_id: t.authId,
     status: t.status,
-    amount: t.amount,
+    amount: n64(t.amount),
     timeline: grpcRepeated(t.timeline).map(mapTimelineEntry),
   };
   if (present(t.clearId)) out.clear_id = t.clearId;
@@ -80,7 +84,7 @@ export function mapStatementLine(l: {
   authId: string;
   clearId: string;
 }): Json {
-  const out: Json = { fact_type: l.factType, amount: l.amount, event_id: l.eventId };
+  const out: Json = { fact_type: l.factType, amount: n64(l.amount), event_id: l.eventId };
   if (present(l.cardId)) out.card_id = l.cardId;
   if (present(l.authId)) out.auth_id = l.authId;
   if (present(l.clearId)) out.clear_id = l.clearId;
@@ -99,7 +103,7 @@ export function mapStatement(s: {
     account_id: s.accountId,
     status: s.status,
     lines: grpcRepeated(s.lines).map(mapStatementLine),
-    total_due: s.totalDue,
+    total_due: n64(s.totalDue),
   };
 }
 
@@ -117,7 +121,7 @@ export function mapDispute(d: {
   if (present(d.cardId)) out.card_id = d.cardId;
   if (present(d.clearId)) out.clear_id = d.clearId;
   if (present(d.authId)) out.auth_id = d.authId;
-  if (d.amount) out.amount = d.amount;
+  if (d.amount != null) out.amount = n64(d.amount);
   return out;
 }
 

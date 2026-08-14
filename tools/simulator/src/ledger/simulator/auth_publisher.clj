@@ -157,6 +157,17 @@
   [prefix n]
   (str prefix "-" n "-" (UUID/randomUUID)))
 
+(defn log-every
+  "Positive LOG_EVERY override, else mode default (:load-slo 1000, :full 1)."
+  [s mode]
+  (let [n (try (some-> s not-empty Long/parseLong) (catch Exception _ nil))
+        default (if (= mode :load-slo) 1000 1)]
+    (if (and n (pos? n)) n default)))
+
+(defn positive-long [s default]
+  (let [n (try (some-> s not-empty Long/parseLong) (catch Exception _ nil))]
+    (if (and n (pos? n)) n default)))
+
 (defn parse-lag-range
   [min-s max-s default-min default-max]
   (let [parse (fn [s]
@@ -164,9 +175,12 @@
                      (catch Exception _ nil)))
         lo (parse min-s)
         hi (parse max-s)]
-    (if (and lo hi (pos? lo) (pos? hi) (< lo hi))
+    (if (and lo hi (not (neg? lo)) (pos? hi) (< lo hi))
       [lo hi]
-      [default-min default-max])))
+      (do (when (or min-s max-s)
+            (println (str "WARN invalid CLEAR/SETTLE lag range min=" min-s " max=" max-s
+                          " — using " default-min "-" default-max)))
+          [default-min default-max]))))
 
 (defn- rand-uniform
   [^java.util.Random rng lo hi]
@@ -219,33 +233,36 @@
   (.flush producer))
 
 (defn publish-load-slo-timeline!
-  [producer events rate-per-sec]
-  (let [interval-ms (when (and rate-per-sec (pos? rate-per-sec))
-                      (long (/ 1000 rate-per-sec)))]
-    (doseq [[i {:keys [kind cycle]}] (map-indexed vector events)]
-      (let [{:keys [account-id card-id amount currency merchant-name
-                    auth-id clear-id settle-id]} cycle]
-        (case kind
-          :auth
-          (let [msg (make-auth-msg {:event-id auth-id :account-id account-id :card-id card-id
-                                    :amount amount :currency currency
-                                    :merchant-name merchant-name :auth-id auth-id})]
-            (publish-auth! producer topic msg)
-            (println (str "Published auth event=" auth-id " amount=" amount)))
-          :clear
-          (let [msg (make-clear-msg {:event-id clear-id :account-id account-id :card-id card-id
-                                     :auth-id auth-id :amount amount :currency currency
-                                     :clear-id clear-id})]
-            (publish-clear! producer msg)
-            (println (str "Published clear event=" clear-id " authId=" auth-id " amount=" amount)))
-          :settle
-          (let [msg (make-settle-msg {:event-id settle-id :account-id account-id :card-id card-id
-                                      :clear-id clear-id :settlement-id settle-id})]
-            (publish-settle! producer msg)
-            (println (str "Published settle event=" settle-id " clearId=" clear-id)))))
-      (when (and interval-ms (< (inc i) (count events)))
-        (Thread/sleep interval-ms)))
-    (flush-producer! producer)))
+  ([producer events rate-per-sec]
+   (publish-load-slo-timeline! producer events rate-per-sec 1))
+  ([producer events rate-per-sec log-every]
+   (let [interval-ms (when (and rate-per-sec (pos? rate-per-sec))
+                       (long (/ 1000 rate-per-sec)))]
+     (doseq [[i {:keys [kind cycle]}] (map-indexed vector events)]
+       (let [{:keys [account-id card-id amount currency merchant-name
+                     auth-id clear-id settle-id]} cycle
+             log? (zero? (mod (inc i) log-every))]
+         (case kind
+           :auth
+           (let [msg (make-auth-msg {:event-id auth-id :account-id account-id :card-id card-id
+                                     :amount amount :currency currency
+                                     :merchant-name merchant-name :auth-id auth-id})]
+             (publish-auth! producer topic msg)
+             (when log? (println (str "Published auth event=" auth-id " amount=" amount))))
+           :clear
+           (let [msg (make-clear-msg {:event-id clear-id :account-id account-id :card-id card-id
+                                      :auth-id auth-id :amount amount :currency currency
+                                      :clear-id clear-id})]
+             (publish-clear! producer msg)
+             (when log? (println (str "Published clear event=" clear-id " authId=" auth-id " amount=" amount))))
+           :settle
+           (let [msg (make-settle-msg {:event-id settle-id :account-id account-id :card-id card-id
+                                       :clear-id clear-id :settlement-id settle-id})]
+             (publish-settle! producer msg)
+             (when log? (println (str "Published settle event=" settle-id " clearId=" clear-id))))))
+       (when (and interval-ms (< (inc i) (count events)))
+         (Thread/sleep interval-ms)))
+     (flush-producer! producer))))
 
 (defn publish-lifecycle!
   [producer mode {:keys [clear-delay-ms account-id card-id amount currency auth-id n event-id-prefix]
@@ -405,14 +422,12 @@
   [& {:keys [kafka-bootstrap accounts events-per-account amount currency
              merchant-name credit-limit rate-per-sec]
       :or {kafka-bootstrap (or (System/getenv "KAFKA_BOOTSTRAP") "localhost:9092")
-           accounts (some-> (System/getenv "ACCOUNTS") parse-long)
-           events-per-account (some-> (System/getenv "EVENTS_PER_ACCOUNT") parse-long)
            amount (some-> (System/getenv "AMOUNT") parse-long)
            currency (or (System/getenv "CURRENCY") "BRL")
            merchant-name (or (System/getenv "MERCHANT_NAME") "Simulator Shop")
            rate-per-sec (some-> (System/getenv "RATE_PER_SEC") parse-double)}}]
-  (let [accounts (or accounts 100)
-        events-per-account (or events-per-account 5)
+  (let [accounts (or accounts (positive-long (System/getenv "ACCOUNTS") 100))
+        events-per-account (or events-per-account (positive-long (System/getenv "EVENTS_PER_ACCOUNT") 5))
         amount (or amount 100)
         credit-limit (or credit-limit (max 3000 (* events-per-account amount)))
         account-specs (load-slo-account-specs accounts {:credit-limit credit-limit})
@@ -452,7 +467,8 @@
                                           :settle-lag-min smin :settle-lag-max smax})
             events (timeline-load-slo-events cycles)]
         (with-open [producer (make-producer kafka-bootstrap)]
-          (publish-load-slo-timeline! producer events rate-per-sec))
+          (publish-load-slo-timeline! producer events rate-per-sec
+                                      (log-every (System/getenv "LOG_EVERY") :load-slo)))
         (let [publish {:wallMs (/ (double (- (System/nanoTime) pub-t0)) 1e6)
                        :authCount total-events
                        :clearCount total-events

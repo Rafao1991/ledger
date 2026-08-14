@@ -96,6 +96,8 @@ O publisher:
 2. Planeja `EVENTS_PER_ACCOUNT` ciclos por conta com `auth-at < clear-at < settle-at` virtual, ordena todos os eventos e publica em tópicos mistos (chave Kafka = `accountId`). Workers fazem seek em `auth-not-found` / `clear-not-found` retryáveis para não pular a partição.
 3. Total de auths ≈ `ACCOUNTS × EVENTS_PER_ACCOUNT` (cada ciclo `full` gera mais mensagens Kafka além do auth).
 
+- Retryable `:auth-not-found` / `:clear-not-found` **não** são persistidos; workers fazem seek e reaplicam.
+
 | Variável | Padrão | Uso |
 | -------- | ------ | --- |
 | `ACCOUNTS` | `100` | Contas seedadas no Core |
@@ -107,6 +109,8 @@ O publisher:
 | `LEDGER_WORKER_RETRY_BACKOFF_MS` | `50` | Sleep após seek no ingest |
 | `RATE_PER_SEC` | opcional | Throttle entre eventos |
 | `CURRENCY` | `BRL` | Moeda |
+
+- `load-slo`: `LOG_EVERY` (padrão 1000); `CLEAR_LAG_MIN` pode ser `0`.
 
 **Fórmula mental:** volume ≈ `contas × eventos`.
 
@@ -264,6 +268,8 @@ curl -s http://localhost:8080/v1/cards -H "Authorization: Bearer $TOKEN"
 # /v1/me exige JWT sub = customer_id do seed (sim-a1 após run-sim, c1 após smoke-core)
 ```
 
+- Campos monetários no JSON do Gateway são números. JWT demo `exp` = 24h (`npm run mint-jwt`).
+
 **Experimentos úteis:**
 
 - Sem header `Authorization` → **401**
@@ -361,7 +367,7 @@ Procure os serviços `ledger-core`, `ledger-gateway` e, idealmente, `ledger-outb
 
 Consulte os exemplos PromQL no [README principal](../README.pt-BR.md#7-telemetria-e-carga) (`ledger_core_apply_duration_seconds`, `ledger_gateway_requests_total`, etc.).
 
-**Cuidado:** `make compose-down` derruba o projeto compose **inteiro** (incluindo volumes Datomic).
+**Cuidado:** `make compose-down` derruba o projeto compose **inteiro** (incluindo volumes Datomic e Kafka). Logs do Kafka usam o volume `kafka-data` (`log.dirs=/var/lib/kafka/data`, retention 12h).
 
 **O que você aprende:** SLOs locais honestos; a narrativa de escala é partição por `accountId`, não “Datomic maior no notebook”.
 

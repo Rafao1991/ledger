@@ -18,6 +18,12 @@
     (is (= :declined (:status tx)))
     (is (= [{:type :declined :at "e-d"}] (:timeline tx)))))
 
+(deftest declined-transaction-has-amount
+  (let [facts [{:fact-type :declined :auth-id "a1" :amount 1000 :reason :insufficient-limit :event-id "e-d"}]
+        tx (read/build-transaction "a1" facts)]
+    (is (= :declined (:status tx)))
+    (is (= 1000 (:amount tx)))))
+
 (deftest cleared-chain
   (let [facts [{:fact-type :authorized :auth-id "a1" :amount 1000 :event-id "e-auth"}
                {:fact-type :cleared :auth-id "a1" :clear-id "c1" :amount 1000 :event-id "e-clear"}]

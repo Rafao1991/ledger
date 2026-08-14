@@ -28,7 +28,10 @@ export function mintToken(args: MintArgs, secret = process.env.GATEWAY_JWT_SECRE
     throw new Error('GATEWAY_JWT_SECRET not set');
   }
   const jwtService = new JwtService();
-  return jwtService.sign({ sub: args.sub, account_id: args.accountId, roles: args.roles }, { secret, algorithm: 'HS256' });
+  return jwtService.sign(
+    { sub: args.sub, account_id: args.accountId, roles: args.roles },
+    { secret, algorithm: 'HS256', expiresIn: '24h' },
+  );
 }
 
 function main(): void {

@@ -143,6 +143,14 @@
   (is (= [0.05 0.40] (pub/parse-lag-range "0.9" "0.1" 0.05 0.40)))
   (is (= [0.1 0.2] (pub/parse-lag-range "0.1" "0.2" 0.05 0.40))))
 
+(deftest parse-lag-range-allows-zero-min
+  (is (= [0.0 0.4] (pub/parse-lag-range "0" "0.4" 0.05 0.40))))
+
+(deftest load-slo-positive-counts
+  (is (= 100 (pub/positive-long nil 100)))
+  (is (= 100 (pub/positive-long "0" 100)))
+  (is (= 3 (pub/positive-long "3" 100))))
+
 (deftest plan-load-slo-cycles-causal-and-repeatable
   (let [specs [{:account-id "slo-a1" :card-id "card-1"}
                {:account-id "slo-a2" :card-id "card-2"}]
@@ -239,6 +247,31 @@
       (is (= 6 (count @sent)))
       (is (= (map :kind events) (map :kind @sent)))
       (is (every? #(contains? #{"slo-a1" "slo-a2"} (:id %)) @sent)))))
+
+(deftest log-every-defaults
+  (is (= 1000 (pub/log-every nil :load-slo)))
+  (is (= 1 (pub/log-every nil :full)))
+  (is (= 1000 (pub/log-every "0" :load-slo)))
+  (is (= 1 (pub/log-every "nope" :full)))
+  (is (= 5 (pub/log-every "5" :full)))
+  (is (= 5 (pub/log-every "5" :load-slo))))
+
+(deftest publish-timeline-samples-stdout
+  (let [producer (proxy [java.lang.Object] []
+                   (flush [] nil))
+        specs [{:account-id "slo-a1" :card-id "card-1"}]
+        cycles (pub/plan-load-slo-cycles specs 1 (java.util.Random. 3)
+                                         {:amount 50 :currency "BRL" :merchant-name "Shop"
+                                          :clear-lag-min 0.05 :clear-lag-max 0.40
+                                          :settle-lag-min 0.05 :settle-lag-max 0.40})
+        events (pub/timeline-load-slo-events cycles)]
+    (with-redefs [pub/publish-auth! (fn [_p _t _msg] nil)
+                  pub/publish-clear! (fn [_p _msg] nil)
+                  pub/publish-settle! (fn [_p _msg] nil)
+                  pub/flush-producer! (fn [_] nil)]
+      (let [out (with-out-str
+                  (pub/publish-load-slo-timeline! producer events nil 2))]
+        (is (= 1 (count (re-seq #"Published " out))))))))
 
 (deftest post-seed-does-not-spawn-node
   (let [calls (atom [])]

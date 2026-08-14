@@ -19,6 +19,19 @@
   {:store fact-store
    :locks (locks/create-lock-table)})
 
+(def ^:private retryable-reasons #{:auth-not-found :clear-not-found})
+
+(defn retryable-decision?
+  [result]
+  (and (= :rejected (:outcome result))
+       (contains? retryable-reasons (:reason result))))
+
+(defn- persist-or-retry
+  [st payload result]
+  (if (retryable-decision? result)
+    result
+    (store/append-result! st (assoc payload :result result))))
+
 (defn- card-not-found-rejection
   []
   {:outcome :rejected
@@ -101,112 +114,123 @@
   [service {:keys [event-id account-id card-id] :as cmd}]
   (with-apply-span! "ledger.apply_auth" account-id
     (fn []
-      (locks/with-account-lock
-        (:locks service)
-        account-id
+      (with-event-id
+        cmd
         (fn []
-          (let [st (:store service)
-                prior (store/lookup-event st event-id)]
-            (if prior
-              prior
-              (let [account (store/get-account st account-id)
-                    card (store/get-card st card-id)
-                    decision (auth/decide-auth
-                              (assoc cmd
-                                     :account account
-                                     :card (when card
-                                             (assoc card :facts (store/card-facts st card-id)))
-                                     :prior-event-result nil))]
-                (store/append-auth-result!
-                 st
-                 {:event-id event-id
-                  :account-id account-id
-                  :card-id card-id
-                  :result decision
-                  :outbox (envelope/for-auth event-id account-id decision)})))))))))
+          (locks/with-account-lock
+            (:locks service)
+            account-id
+            (fn []
+              (let [st (:store service)
+                    prior (store/lookup-event st event-id)]
+                (if prior
+                  prior
+                  (let [account (store/get-account st account-id)
+                        card (store/get-card st card-id)
+                        decision (auth/decide-auth
+                                  (assoc cmd
+                                         :account account
+                                         :card card
+                                         :prior-event-result nil))]
+                    (store/append-auth-result!
+                     st
+                     {:event-id event-id
+                      :account-id account-id
+                      :card-id card-id
+                      :result decision
+                      :outbox (envelope/for-auth event-id account-id decision)})))))))))))
 
 (defn apply-clear!
   [service {:keys [event-id account-id card-id auth-id] :as cmd}]
   (with-apply-span! "ledger.apply_clear" account-id
     (fn []
-      (locks/with-account-lock
-        (:locks service)
-        account-id
+      (with-event-id
+        cmd
         (fn []
-          (let [st (:store service)
-                prior (store/lookup-event st event-id)]
-            (if prior
-              prior
-              (let [decision (if-not (card-valid-for-account? st card-id account-id)
-                               (card-not-found-rejection)
-                               (let [open-auth (store/find-open-auth st card-id auth-id)]
-                                 (clear/decide-clear
-                                  (assoc cmd
-                                         :open-auth open-auth
-                                         :prior-event-result nil))))]
-                (store/append-result!
-                 st
-                 {:event-id event-id
-                  :account-id account-id
-                  :card-id card-id
-                  :result decision
-                  :outbox (envelope/for-clear event-id account-id decision)})))))))))
+          (locks/with-account-lock
+            (:locks service)
+            account-id
+            (fn []
+              (let [st (:store service)
+                    prior (store/lookup-event st event-id)]
+                (if prior
+                  prior
+                  (let [decision (if-not (card-valid-for-account? st card-id account-id)
+                                   (card-not-found-rejection)
+                                   (let [open-auth (store/find-auth st card-id auth-id)]
+                                     (clear/decide-clear
+                                      (assoc cmd
+                                             :open-auth open-auth
+                                             :prior-event-result nil))))]
+                    (persist-or-retry
+                     st
+                     {:event-id event-id
+                      :account-id account-id
+                      :card-id card-id
+                      :outbox (envelope/for-clear event-id account-id decision)}
+                     decision)))))))))))
 
 (defn apply-settle!
   [service {:keys [event-id account-id card-id clear-id] :as cmd}]
   (with-apply-span! "ledger.apply_settle" account-id
     (fn []
-      (locks/with-account-lock
-        (:locks service)
-        account-id
+      (with-event-id
+        cmd
         (fn []
-          (let [st (:store service)
-                prior (store/lookup-event st event-id)]
-            (if prior
-              prior
-              (let [decision (if-not (card-valid-for-account? st card-id account-id)
-                               (card-not-found-rejection)
-                               (let [clear-fact (store/find-clear st card-id clear-id)
-                                     already-settled? (store/clear-already-settled? st card-id clear-id)]
-                                 (settle/decide-settle
-                                  (assoc cmd
-                                         :clear-fact clear-fact
-                                         :already-settled? already-settled?
-                                         :prior-event-result nil))))]
-                (store/append-result!
-                 st
-                 {:event-id event-id
-                  :account-id account-id
-                  :card-id card-id
-                  :result decision
-                  :outbox (envelope/for-settle event-id account-id decision)})))))))))
+          (locks/with-account-lock
+            (:locks service)
+            account-id
+            (fn []
+              (let [st (:store service)
+                    prior (store/lookup-event st event-id)]
+                (if prior
+                  prior
+                  (let [decision (if-not (card-valid-for-account? st card-id account-id)
+                                   (card-not-found-rejection)
+                                   (let [clear-fact (store/find-clear st card-id clear-id)
+                                         already-settled? (store/clear-already-settled? st card-id clear-id)]
+                                     (settle/decide-settle
+                                      (assoc cmd
+                                             :clear-fact clear-fact
+                                             :already-settled? already-settled?
+                                             :prior-event-result nil))))]
+                    (persist-or-retry
+                     st
+                     {:event-id event-id
+                      :account-id account-id
+                      :card-id card-id
+                      :outbox (envelope/for-settle event-id account-id decision)}
+                     decision)))))))))))
 
 (defn apply-expire!
   [service {:keys [event-id account-id card-id auth-id] :as cmd}]
   (with-apply-span! "ledger.apply_expire" account-id
     (fn []
-      (locks/with-account-lock
-        (:locks service)
-        account-id
+      (with-event-id
+        cmd
         (fn []
-          (let [st (:store service)
-                prior (store/lookup-event st event-id)]
-            (if prior
-              prior
-              (let [decision (if-not (card-valid-for-account? st card-id account-id)
-                               (card-not-found-rejection)
-                               (let [open-auth (store/find-open-auth st card-id auth-id)]
-                                 (expire/decide-expire
-                                  (assoc cmd
-                                         :open-auth open-auth
-                                         :prior-event-result nil))))]
-                (store/append-result!
-                 st
-                 {:event-id event-id
-                  :account-id account-id
-                  :card-id card-id
-                  :result decision
-                  :outbox (envelope/for-expire event-id account-id decision)})))))))))
+          (locks/with-account-lock
+            (:locks service)
+            account-id
+            (fn []
+              (let [st (:store service)
+                    prior (store/lookup-event st event-id)]
+                (if prior
+                  prior
+                  (let [decision (if-not (card-valid-for-account? st card-id account-id)
+                                   (card-not-found-rejection)
+                                   (let [open-auth (store/find-auth st card-id auth-id)]
+                                     (expire/decide-expire
+                                      (assoc cmd
+                                             :open-auth open-auth
+                                             :prior-event-result nil))))]
+                    (persist-or-retry
+                     st
+                     {:event-id event-id
+                      :account-id account-id
+                      :card-id card-id
+                      :outbox (envelope/for-expire event-id account-id decision)}
+                     decision)))))))))))
 
 (defn record-payment!
   [service {:keys [event-id account-id card-id] :as cmd}]
@@ -416,16 +440,27 @@
   (when-let [card (card-valid-for-account? (:store service) card-id account-id)]
     (card->view (:store service) card)))
 
+(defn- facts-for-auth-id [facts auth-id]
+  (let [tied (filter #(= auth-id (:auth-id %)) facts)
+        clear-id (:clear-id (some #(when (= :cleared (:fact-type %)) %) tied))]
+    (filter (fn [f]
+              (or (= auth-id (:auth-id f))
+                  (and clear-id (= clear-id (:clear-id f)) (= :settled (:fact-type f)))))
+            facts)))
+
 (defn list-transactions
   [service account-id opts]
   (when (store/get-account (:store service) account-id)
     (let [st (:store service)
+          facts-by-card (store/account-card-facts st account-id)
           auth-ids (store/list-auth-ids-for-account st account-id opts)]
       (vec (keep (fn [auth-id]
-                   (when-let [card-id (card-id-for-auth-on-account st account-id auth-id)]
-                     (read/build-transaction auth-id
-                                             (store/facts-for-auth st card-id auth-id))))
-                auth-ids)))))
+                   (some (fn [[_ facts]]
+                           (when (seq (filter #(= auth-id (:auth-id %)) facts))
+                             (read/build-transaction auth-id
+                                                     (facts-for-auth-id facts auth-id))))
+                         facts-by-card))
+                 auth-ids)))))
 
 (defn get-transaction
   [service account-id auth-id]

@@ -15,6 +15,7 @@ import { LedgerClientService } from './ledger-client.service';
             package: 'ledger.v1',
             protoPath: join(__dirname, '..', '..', '..', '..', 'proto', 'ledger', 'v1', 'core.proto'),
             url: process.env.LEDGER_CORE_GRPC_URL ?? 'localhost:50052',
+            loader: { longs: Number, enums: String, defaults: false, arrays: true, keepCase: false },
           },
         }),
       },

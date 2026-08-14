@@ -126,6 +126,8 @@
     (f service domain)
     (throw (ex-info "unknown topic" {:topic topic}))))
 
+(declare log-every)
+
 (defn process-record!
   [service record]
   (let [topic (.topic record)
@@ -140,15 +142,16 @@
                         label (or (last (str/split topic #"\.")) topic)]
                     (cond
                       (success-outcome? topic result)
-                      (do (println (str label " ok event=" (:event-id domain)
-                                        " outcome=" (name (:outcome result))))
+                      (do (when (zero? (mod (inc (.offset record)) (log-every)))
+                            (println (str label " ok event=" (:event-id domain)
+                                          " outcome=" (name (:outcome result)))))
                           true)
                       (retryable-rejection? result)
                       (do (tel/inc-counter! telemetry "ledger_worker_retries_total"
                                             {:reason (name (:reason result))})
                           (println (str label " retryable rejection event=" (:event-id domain)
                                         " reason=" (name (:reason result))))
-                          false)
+                          :retryable)
                       :else
                       (do (println (str label " unexpected outcome event=" (:event-id domain)
                                         " result=" result))
@@ -158,8 +161,8 @@
                                   ": " (.getMessage e)))
                     false))]
         (tel/end-span! telemetry span
-                       (merge attrs {:status (if ok? :ok :error)
-                                     :outcome (if ok? "success" "failure")}))
+                       (merge attrs {:status (if (true? ok?) :ok :error)
+                                     :outcome (if (true? ok?) "success" "failure")}))
         ok?)
       (finally
         (tel/record-duration-ms! telemetry "ledger_worker_process_duration_seconds"
@@ -193,7 +196,7 @@
   [process-fn commit-fn records]
   (loop [rs (seq records)]
     (if-let [r (first rs)]
-      (if (process-fn r)
+      (if (true? (process-fn r))
         (do (commit-fn r)
             (recur (rest rs)))
         r)
@@ -204,6 +207,20 @@
   (->> records
        (group-by (fn [r] (TopicPartition. (.topic r) (.partition r))))
        (into {} (map (fn [[tp rs]] [tp (vec (sort-by #(.offset %) rs))])))))
+
+(def topic-process-rank
+  {topic-auth 0
+   topic-expire 1
+   topic-clear 2
+   topic-settle 3
+   topic-statement-close 4})
+
+(defn sorted-assigned-tps
+  [tp->records]
+  (sort-by (fn [[tp _]]
+             [(get topic-process-rank (.topic tp) 99)
+              (.partition tp)])
+           tp->records))
 
 (defn record->seek-args
   [^ConsumerRecord record]
@@ -221,11 +238,18 @@
    (process-assigned-batch! process-fn commit-fn (fn [_]) records))
   ([process-fn commit-fn seek-fn records]
    (let [sought? (atom false)]
-     (doseq [[_ rs] (records-by-topic-partition records)]
+     (doseq [[_ rs] (sorted-assigned-tps (records-by-topic-partition records))]
        (when-let [failed (process-batch! process-fn commit-fn rs)]
          (seek-fn failed)
          (reset! sought? true)))
      @sought?)))
+
+(defn collect-commit-fn
+  [acc]
+  (fn [record]
+    (let [tp (TopicPartition. (.topic record) (.partition record))
+          om (OffsetAndMetadata. (inc (.offset record)))]
+      (swap! acc assoc tp om))))
 
 (defn commit-record!
   [^KafkaConsumer consumer record]
@@ -282,6 +306,57 @@
   ([]
    (retry-backoff-ms (System/getenv "LEDGER_WORKER_RETRY_BACKOFF_MS"))))
 
+(defn poison-seeks
+  ([s]
+   (let [n (try (some-> s not-empty Long/parseLong) (catch Exception _ nil))]
+     (if (and n (pos? n)) n 20)))
+  ([]
+   (poison-seeks (System/getenv "LEDGER_WORKER_POISON_SEEKS"))))
+
+(defn log-every
+  ([s]
+   (let [n (try (some-> s not-empty Long/parseLong) (catch Exception _ nil))]
+     (if (and n (pos? n)) n 1000)))
+  ([]
+   (log-every (System/getenv "LOG_EVERY"))))
+
+(defn poison-tick
+  [state tp-key rec-offset retryable? threshold]
+  (if retryable?
+    [state false]
+    (let [prev (get state tp-key)
+          c (if (= rec-offset (:offset prev))
+              (inc (:count prev 0))
+              1)
+          skip? (>= c threshold)]
+      [(assoc state tp-key {:offset rec-offset :count c}) skip?])))
+
+(defn wrap-process-fn
+  "Wrap process-fn so poison skip after N same-offset seeks returns true (commit, no seek).
+   Retryable results do not increment the poison counter."
+  [process-fn poison threshold]
+  (fn [r]
+    (let [result (process-fn r)]
+      (if (true? result)
+        (do (vswap! poison dissoc [(.topic r) (.partition r)])
+            true)
+        (let [k [(.topic r) (.partition r)]
+              retryable? (= :retryable result)
+              [st skip?] (poison-tick @poison k (.offset r) retryable? threshold)]
+          (vreset! poison st)
+          (if (and skip? (not retryable?))
+            (do (tel/inc-counter! (tel/current) "ledger_worker_poison_total"
+                                  {:topic (.topic r)})
+                (println (str "poison skip topic=" (.topic r)
+                              " partition=" (.partition r)
+                              " offset=" (.offset r)))
+                true)
+            result))))))
+
+(defn process-record-or-poison!
+  [service poison threshold record]
+  ((wrap-process-fn #(process-record! service %) poison threshold) record))
+
 (defn assigned-topic-partitions
   [thread-index topic-names]
   (mapv #(TopicPartition. % (int thread-index)) topic-names))
@@ -294,21 +369,37 @@
   (when-not service
     (throw (ex-info "run-partition-consumer! requires :service" {})))
   (let [consumer (KafkaConsumer. (consumer-props kafka-bootstrap))
-        tps (assigned-topic-partitions thread-index topics)]
-    (.assign consumer tps)
-    (println (str "Worker thread=" thread-index " assigned "
-                  (str/join ", " (map #(str (.topic %) "-" (.partition %)) tps))
-                  " (bootstrap " kafka-bootstrap ")"))
-    (loop []
-      (let [records (.poll consumer (Duration/ofMillis poll-ms))
-            sought? (process-assigned-batch! #(process-record! service %)
-                                             #(commit-record! consumer %)
-                                             #(seek-to-record! consumer %)
-                                             (records-seq records))]
-        (when sought?
-          (Thread/sleep (retry-backoff-ms)))
-        (record-consumer-lag! (tel/current) consumer)
-        (recur)))))
+        tps (assigned-topic-partitions thread-index topics)
+        poison (volatile! {})
+        threshold (poison-seeks)]
+    (try
+      (.assign consumer tps)
+      (println (str "Worker thread=" thread-index " assigned "
+                    (str/join ", " (map #(str (.topic %) "-" (.partition %)) tps))
+                    " (bootstrap " kafka-bootstrap ")"))
+      (loop []
+        (when-not (.isInterrupted (Thread/currentThread))
+          (try
+            (let [records (.poll consumer (Duration/ofMillis poll-ms))
+                  commits (atom {})
+                  sought? (process-assigned-batch! #(process-record-or-poison! service poison threshold %)
+                                                   (collect-commit-fn commits)
+                                                   #(seek-to-record! consumer %)
+                                                   (records-seq records))]
+              (when (seq @commits)
+                (.commitSync consumer @commits))
+              (when sought?
+                (Thread/sleep (retry-backoff-ms)))
+              (record-consumer-lag! (tel/current) consumer))
+            (catch InterruptedException _
+              (.interrupt (Thread/currentThread)))
+            (catch Exception e
+              (binding [*out* *err*]
+                (println (str "Worker poll error thread=" thread-index ": " (.getMessage e))))))
+          (when-not (.isInterrupted (Thread/currentThread))
+            (recur))))
+      (finally
+        (.close consumer)))))
 
 (defn start-consumers!
   [& {:keys [kafka-bootstrap service threads]

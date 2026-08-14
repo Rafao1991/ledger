@@ -123,11 +123,14 @@
       (lookup-event [_ event-id]
         (get-in @state [:events event-id]))
 
-      (find-open-auth [_ card-id auth-id]
+      (find-auth [_ card-id auth-id]
         (find-fact (get-in @state [:facts card-id] [])
                    #(and (= :authorized (:fact-type %))
-                         (= auth-id (:auth-id %))
-                         (= :open (:status %)))))
+                         (= auth-id (:auth-id %)))))
+
+      (find-open-auth [this card-id auth-id]
+        (let [f (p/find-auth this card-id auth-id)]
+          (when (= :open (:status f)) f)))
 
       (find-clear [_ card-id clear-id]
         (find-fact (get-in @state [:facts card-id] [])
@@ -215,6 +218,17 @@
                             (#(page-coll % {:limit limit :offset offset})))]
           (vec auth-ids)))
 
+      (account-card-facts [_ account-id]
+        (let [st @state
+              card-ids (->> (:cards st)
+                            vals
+                            (filter #(= account-id (:account-id %)))
+                            (map :card-id))]
+          (into {}
+                (map (fn [cid]
+                       [cid (get-in st [:facts cid] [])])
+                     card-ids))))
+
       (facts-for-auth [_ card-id auth-id]
         (vec (facts-tied-to-auth (get-in @state [:facts card-id] []) auth-id)))
 
@@ -291,6 +305,13 @@
         (->> (:outbox @state)
              (filter #(= :pending (:status %)))
              (sort-by :created-at)
+             vec))
+
+      (list-pending-outbox [_ limit]
+        (->> (:outbox @state)
+             (filter #(= :pending (:status %)))
+             (sort-by :created-at)
+             (take limit)
              vec))
 
       (mark-outbox-published! [_ outbox-id]

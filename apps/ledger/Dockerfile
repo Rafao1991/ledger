@@ -3,18 +3,19 @@ FROM eclipse-temurin:25-jdk-jammy AS build
 ARG PROTOC_VERSION=35.0
 ARG GRPC_JAVA_VERSION=1.83.1
 
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends curl unzip ca-certificates bash \
+ARG TARGETARCH
+RUN set -eux; \
+  case "${TARGETARCH}" in \
+    amd64) PROTOC_ZIP=linux-x86_64; GRPC_JAVA=linux-x86_64.exe ;; \
+    arm64) PROTOC_ZIP=linux-aarch_64; GRPC_JAVA=linux-aarch_64.exe ;; \
+    *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+  esac; \
+  apt-get update && apt-get install -y --no-install-recommends curl unzip ca-certificates bash \
   && rm -rf /var/lib/apt/lists/* \
   && curl -fsSL https://download.clojure.org/install/linux-install-1.12.0.1479.sh | bash \
-  && curl -fsSL \
-  "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" \
-  -o /tmp/protoc.zip \
-  && unzip -q /tmp/protoc.zip -d /usr/local \
-  && rm /tmp/protoc.zip \
-  && curl -fsSL \
-  "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/${GRPC_JAVA_VERSION}/protoc-gen-grpc-java-${GRPC_JAVA_VERSION}-linux-x86_64.exe" \
-  -o /usr/local/bin/protoc-gen-grpc-java \
+  && curl -fsSL "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-${PROTOC_ZIP}.zip" -o /tmp/protoc.zip \
+  && unzip -q /tmp/protoc.zip -d /usr/local && rm /tmp/protoc.zip \
+  && curl -fsSL "https://repo1.maven.org/maven2/io/grpc/protoc-gen-grpc-java/${GRPC_JAVA_VERSION}/protoc-gen-grpc-java-${GRPC_JAVA_VERSION}-${GRPC_JAVA}" -o /usr/local/bin/protoc-gen-grpc-java \
   && chmod +x /usr/local/bin/protoc-gen-grpc-java
 
 WORKDIR /workspace

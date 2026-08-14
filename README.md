@@ -157,6 +157,8 @@ Generate stubs (optional): `./scripts/gen-proto.sh`
 
 The in-proc consumer maps topics → `ledger.core.service` (`apply-auth`, `apply-clear`, `apply-settle`, `apply-expire`, `close-statement`). Host clients use `localhost:9092` (`KAFKA_BOOTSTRAP`).
 
+- Retryable `:auth-not-found` / `:clear-not-found` are **not** stored; workers seek and re-apply.
+
 ### 3. Outbox (outcome topics)
 
 After each successful mutating apply (except seed), Core enqueues an outbox row in the same store transaction. A **separate Outbox container** drains pending rows to Kafka outcome topics:
@@ -231,6 +233,8 @@ export GATEWAY_JWT_SECRET=dev-secret
 TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub c1 --account-id a1 --roles customer)
 # ops: TOKEN=$(cd apps/gateway && npm run mint-jwt --silent -- --sub ops-1 --account-id a1 --roles ops)
 ```
+
+- Gateway JSON money fields are numbers. Demo JWT `exp` = 24h (`npm run mint-jwt`).
 
 | Role | `account_id` resolution |
 | ---- | ----------------------- |
@@ -308,7 +312,7 @@ make compose-up
 
 Then open Jaeger (<http://localhost:16686>) and Prometheus (<http://localhost:9090>).
 
-**Caution:** `make compose-down` runs `docker compose down -v` and tears down the **whole** compose project (including Datomic volumes).
+**Caution:** `make compose-down` runs `docker compose down -v` and tears down the **whole** compose project (including Datomic and Kafka volumes). Kafka logs live on `kafka-data` (`log.dirs=/var/lib/kafka/data`, 12h retention) so a large `load-slo` burst does not fill the container `/tmp` layer.
 
 Load knobs:
 
@@ -321,6 +325,8 @@ Load knobs:
 | `CLEAR_LAG_MIN` / `CLEAR_LAG_MAX` | `0.05` / `0.40` | Virtual lag after auth (unitless) |
 | `SETTLE_LAG_MIN` / `SETTLE_LAG_MAX` | `0.05` / `0.40` | Virtual lag after clear |
 | `LEDGER_WORKER_RETRY_BACKOFF_MS` | `50` | Sleep after ingest seek |
+
+- `load-slo`: `LOG_EVERY` (default 1000); `CLEAR_LAG_MIN` may be `0`.
 
 Example heavier run: `ACCOUNTS=1000 EVENTS_PER_ACCOUNT=5 ./scripts/run-load-slo.sh`
 

@@ -44,13 +44,13 @@ describe('LedgerClientService', () => {
     await expect(service.recordPayment('', 'a1', 'card-1', 100)).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('maps any other failure to a 502 HttpException', async () => {
+  it('maps UNAVAILABLE to a 503 HttpException', async () => {
     const service = serviceWith({ getAccount: jest.fn().mockReturnValue(throwError(() => ({ code: 14 }))) });
     const rejection = service.getAccount('a1');
     await expect(rejection).rejects.toBeInstanceOf(HttpException);
     await rejection.catch((e: HttpException) => {
-      expect(e.getStatus()).toBe(502);
-      expect(e.message).toBe('core request failed');
+      expect(e.getStatus()).toBe(503);
+      expect(e.message).toBe('core unavailable');
     });
   });
 });
